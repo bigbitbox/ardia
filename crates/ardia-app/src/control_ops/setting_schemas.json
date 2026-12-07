@@ -295,6 +295,15 @@
   "synced": true
  },
  {
+  "key": "showNewTabToast",
+  "schema": {
+   "type": "boolean"
+  },
+  "default": true,
+  "writable": true,
+  "synced": true
+ },
+ {
   "key": "showTabMenuButton",
   "schema": {
    "type": "boolean"

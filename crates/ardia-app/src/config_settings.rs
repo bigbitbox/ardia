@@ -34,6 +34,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("newTabButtonPosition", "must be top or bottom"),
     ("tabStripMode", "must be classic, simple or genius"),
     ("containerIndicator", "must be tint, lines or glossy"),
+    ("showNewTabToast", "must be true or false"),
     ("showTabMenuButton", "must be true or false"),
     ("appLinksFirst", "must be true or false"),
     ("newTabOpens", "must be page or commandBar"),

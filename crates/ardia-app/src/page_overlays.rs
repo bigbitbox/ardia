@@ -148,9 +148,11 @@ impl AppCoordinator {
     }
 
     pub(crate) fn note_background_tab(&self, window: &WindowId, tab: &TabId, source: TabId) {
-        let opened_as_pane = self
-            .store
-            .snapshot()
+        let state = self.store.snapshot();
+        if !state.settings.show_new_tab_toast {
+            return;
+        }
+        let opened_as_pane = state
             .split_of(tab.as_str())
             .is_some_and(|split| split.contains(source.as_str()));
         if opened_as_pane {
