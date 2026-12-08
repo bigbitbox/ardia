@@ -366,8 +366,9 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   A New Tab card's lift and a finished live item's check mark settle on `springs.snappy` too. Since 2026-11-19,
   pressing Reload highlights the toolbar plate while the glyph stays the same size. `springs.bouncy` stays for rare, larger moves: an unread or
   live badge appearing, import's check mark, and the sidebar's edge springing back from a resize past its limit.
-- **Toast.** Every toast (Copied Current URL, New Tab Created, Undo, warnings) sits in one stack at the top centre
-  of the page, `POPOVER_MARGIN` (8 pt) under the toolbar, as in Dia (`popovers/toast.rs`, 2026-12-03, #6427). The oldest
+- **Toast.** Dia places toasts at the top centre of the page. Ardia main-window toasts (Copied Current URL, New Tab
+  Created, Undo, warnings) share one stack centred across the whole window, including a docked sidebar (#7420),
+  `POPOVER_MARGIN` (8 pt) under the toolbar. Little Ardia keeps its bottom-anchored stack (`popovers/toast.rs`). The oldest
   is on top and a new one joins at the bottom, so nothing already shown moves when one arrives while there is room. At
   most 3 show: when a fourth arrives the oldest leaves, and the two left and the newcomer slide up together by one
   slot. A toast like one already shown (same text, icon and kind of action) replaces it at the bottom with a fresh
