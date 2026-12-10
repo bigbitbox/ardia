@@ -368,7 +368,7 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   live badge appearing, import's check mark, and the sidebar's edge springing back from a resize past its limit.
 - **Toast.** Dia places toasts at the top centre of the page. Ardia main-window toasts (Copied Current URL, New Tab
   Created, Undo, warnings) share one stack centred across the whole window, including a docked sidebar (#7420),
-  `POPOVER_MARGIN` (8 pt) under the toolbar. Little Ardia keeps its bottom-anchored stack (`popovers/toast.rs`). The oldest
+  `POPOVER_MARGIN` (8 pt) under the toolbar. Little Ardia uses the same top stack (`popovers/toast.rs`). The oldest
   is on top and a new one joins at the bottom, so nothing already shown moves when one arrives while there is room. At
   most 3 show: when a fourth arrives the oldest leaves, and the two left and the newcomer slide up together by one
   slot. A toast like one already shown (same text, icon and kind of action) replaces it at the bottom with a fresh
