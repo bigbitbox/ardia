@@ -1788,6 +1788,8 @@
  "Show on hover": "悬停时显示",
  "Show on hover hides them until you point at the address bar.": "选择“悬停时显示”，将指针移到地址栏才会显示按钮。",
  "Show tab hover menu": "悬停标签页时显示菜单",
+ "Show a notice when a page opens a tab in the background.": "当网页在后台打开标签页时显示提示。",
+ "Show new tab toast": "显示新标签页提示",
  "Show tab menu button": "显示标签页菜单按钮",
  "Show the control pill": "显示控制胶囊",
  "Show the profile switcher in the sidebar": "在侧边栏显示个人资料切换器",
