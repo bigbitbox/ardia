@@ -466,36 +466,57 @@ fn a_link_released_over_the_clear_divider_forgets_the_row_it_crossed(cx: &mut Te
 }
 
 #[gpui::test]
-fn a_link_dropped_on_the_genius_strip_without_an_insert_spot_lands_after_the_shown_tab(
+fn links_dropped_on_the_genius_strip_without_an_insert_spot_land_in_order_after_the_shown_tab(
     cx: &mut TestAppContext,
 ) {
-    let (browser, first) = two_tabs_first_shown(cx);
-    browser.act(
-        cx,
-        Action::UpdateSettings {
-            patch: SettingsPatch::new().set("tabStripMode", "genius"),
-            from_sync: false,
-        },
-    );
-    browser.keys(cx, "shift-cmd-s");
-    browser.redraw(cx);
-    let strip_tab = browser
-        .bounds(cx, selector("strip-tab", &first))
-        .expect("the strip shows the tab");
-    let before = browser.tab_count();
-    enter_link_at(&browser, cx, strip_tab.center());
-    crate::sidebar::strip_drag::set_insert(&browser.window, None);
-    release_link_at(&browser, cx, strip_tab.center());
-    assert_saved_in_background(&browser, &first, before, false);
-    let state = browser.state();
-    let order = &state
-        .windows
-        .get(&browser.window)
-        .expect("the window")
-        .tab_ids;
-    assert_eq!(
-        order.get(1),
-        dropped_tabs(&browser).first(),
-        "the genius strip puts the link next to the shown tab"
-    );
+    const SECOND: &str = "https://dropped.example/second";
+    for pinned in [false, true] {
+        let (browser, first) = two_tabs_first_shown(cx);
+        if pinned {
+            browser.act(
+                cx,
+                Action::PinTabs {
+                    tabs: vec![first.clone()],
+                    pin: Some(TabPin::Row),
+                },
+            );
+        }
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("tabStripMode", "genius"),
+                from_sync: false,
+            },
+        );
+        browser.keys(cx, "shift-cmd-s");
+        browser.redraw(cx);
+        let strip = browser.bounds(cx, "tab-strip").expect("the tab strip");
+        enter_items_at(
+            &browser,
+            cx,
+            strip.center(),
+            gpui::ExternalItems {
+                urls: vec![DROPPED.into(), SECOND.into()],
+                ..Default::default()
+            },
+        );
+        crate::sidebar::strip_drag::set_insert(&browser.window, None);
+        release_link_at(&browser, cx, strip.center());
+        assert_eq!(browser.active(), first, "the links open in the background");
+        let state = browser.state();
+        let urls: Vec<&str> = state
+            .windows
+            .get(&browser.window)
+            .expect("the window")
+            .tab_ids
+            .iter()
+            .filter_map(|id| state.tabs.get(id))
+            .map(|t| t.url.as_str())
+            .collect();
+        assert_eq!(
+            urls[1..3],
+            [DROPPED, SECOND],
+            "the genius strip puts the links next to the shown tab, in order (pinned: {pinned})"
+        );
+    }
 }

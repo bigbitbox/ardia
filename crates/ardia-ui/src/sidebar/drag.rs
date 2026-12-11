@@ -2213,22 +2213,41 @@ pub fn strip_items_drop(
     index: Option<usize>,
     items: &gpui::ExternalItems,
 ) -> Option<Msg> {
-    let after = index
-        .is_none()
-        .then(|| ardia_state::strip_mode::new_tab_position_in(state, window.as_str()))
-        .filter(|p| *p == ardia_state::settings::NewTabPosition::NextToCurrent)
-        .and_then(|_| state.active_tab(window.as_str()))
-        .map(|t| t.id.clone());
-    urls_drop(
-        window,
-        dropped_item_urls(items),
-        ardia_state::NewTab {
-            background: true,
-            index,
-            after,
-            ..ardia_state::NewTab::default()
-        },
-    )
+    let index = index.or_else(|| next_to_current_index(state, window.as_str()));
+    items_drop(window, index, items)
+}
+
+fn next_to_current_index(state: &ardia_state::BrowserState, window: &str) -> Option<usize> {
+    if ardia_state::strip_mode::new_tab_position_in(state, window)
+        != ardia_state::settings::NewTabPosition::NextToCurrent
+    {
+        return None;
+    }
+    let w = state.window(window)?;
+    let regular = |id: &TabId| {
+        !state.in_pinned_container(id.as_str())
+            && state
+                .tab(id.as_str())
+                .is_some_and(|t| t.profile_id == w.profile_id)
+    };
+    match w.active_tab_ids.get(&w.profile_id).filter(|a| regular(a)) {
+        Some(active) => {
+            let panes = state
+                .split_of(active.as_str())
+                .map_or_else(|| vec![active.clone()], |s| s.tab_ids());
+            panes
+                .iter()
+                .filter_map(|p| w.tab_ids.iter().position(|t| t == p))
+                .max()
+                .map(|i| i + 1)
+        }
+        None => Some(
+            w.tab_ids
+                .iter()
+                .position(regular)
+                .unwrap_or(w.tab_ids.len()),
+        ),
+    }
 }
 
 pub fn row_items_drop(
