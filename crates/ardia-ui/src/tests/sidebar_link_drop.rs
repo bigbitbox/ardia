@@ -421,6 +421,39 @@ fn a_link_dropped_above_a_pinned_folder_row_joins_the_folder_there(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_link_dropped_in_a_nested_folder_joins_the_inner_folder(cx: &mut TestAppContext) {
+    let (browser, first, _, folder) = pinned_folder_beside_shown(cx);
+    browser.act(
+        cx,
+        Action::NewNestedGroup {
+            parent: folder.clone(),
+        },
+    );
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+    browser.settle_rows(cx);
+    let state = browser.state();
+    let inner = state
+        .groups
+        .values()
+        .find(|g| g.parent_id.as_ref() == Some(&folder))
+        .expect("a nested folder")
+        .clone();
+    let member = inner.tab_ids[0].clone();
+    let before = browser.tab_count();
+    let row = browser
+        .bounds(cx, selector("tab-row", &member))
+        .expect("the nested folder's row");
+    drop_link_at(&browser, cx, point(row.center().x, row.origin.y + px(3.)));
+    assert_saved_in_background(&browser, &first, before, false);
+    assert_eq!(
+        folder_order(&browser, &inner.id),
+        [dropped_tabs(&browser)[0].clone(), member],
+        "a link dropped above a nested folder's row joins that inner folder in that spot"
+    );
+}
+
+#[gpui::test]
 fn a_link_dropped_on_a_pinned_folder_header_joins_the_folder(cx: &mut TestAppContext) {
     let (browser, first, _, folder) = pinned_folder_beside_shown(cx);
     let before = browser.tab_count();
@@ -437,8 +470,22 @@ fn a_link_dropped_on_a_pinned_folder_header_joins_the_folder(cx: &mut TestAppCon
 
 #[gpui::test]
 fn a_link_released_over_the_divider_or_header_forgets_the_row_it_crossed(cx: &mut TestAppContext) {
-    for area in ["clear-divider", "sidebar-header"] {
+    for (area, minimal) in [
+        ("clear-divider", false),
+        ("sidebar-header", false),
+        ("clear-divider", true),
+        ("sidebar-header", true),
+    ] {
         let (browser, first, _) = pinned_beside_shown(cx, TabPin::Row);
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("minimalismMode", minimal),
+                from_sync: false,
+            },
+        );
+        browser.redraw(cx);
+        browser.settle_rows(cx);
         let before = browser.tab_count();
         let row = browser
             .bounds(cx, selector("tab-row", &first))
@@ -456,7 +503,7 @@ fn a_link_released_over_the_divider_or_header_forgets_the_row_it_crossed(cx: &mu
         );
         assert!(
             !row_spot_held(&browser),
-            "over {area} the rows stop marking a landing spot"
+            "over {area} the rows stop marking a landing spot (minimalism: {minimal})"
         );
         release_link_at(&browser, cx, release);
         assert_saved_in_background(&browser, &first, before, true);
