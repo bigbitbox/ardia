@@ -735,6 +735,17 @@ pub fn external_left_rows(window: &str, win: &mut Window) {
     }
 }
 
+pub fn link_left_rows(
+    c: &Chrome,
+) -> impl Fn(&DragMoveEvent<gpui::ExternalItems>, &mut Window, &mut App) + use<> {
+    let key = c.window.id.as_str().to_owned();
+    move |event, window, _| {
+        if event.bounds.contains(&event.event.position) {
+            external_left_rows(&key, window)
+        }
+    }
+}
+
 pub fn external_live(c: &Chrome) -> bool {
     with_window(c.window.id.as_str(), |s| {
         matches!(s.phase, DragState::External { .. }) && s.phase.live()
@@ -748,6 +759,10 @@ pub fn live_spot(window: &str) -> Option<DropSpot> {
 }
 
 pub fn external_index(window: &str, tab_ids: &[TabId]) -> Option<usize> {
+    external_spot(window, tab_ids).map(|(index, _)| index)
+}
+
+pub fn external_spot(window: &str, tab_ids: &[TabId]) -> Option<(usize, TabId)> {
     let spot = with_window(window, |s| {
         let spot = s.phase.spot().filter(|_| s.phase.live()).cloned();
         if matches!(s.phase, DragState::External { .. }) {
@@ -756,8 +771,8 @@ pub fn external_index(window: &str, tab_ids: &[TabId]) -> Option<usize> {
         spot
     });
     match spot? {
-        DropSpot::BeforeRow(t) => tab_ids.iter().position(|id| *id == t),
-        DropSpot::AfterRow(t) => tab_ids.iter().position(|id| *id == t).map(|i| i + 1),
+        DropSpot::BeforeRow(t) => tab_ids.iter().position(|id| *id == t).map(|i| (i, t)),
+        DropSpot::AfterRow(t) => tab_ids.iter().position(|id| *id == t).map(|i| (i + 1, t)),
         _ => None,
     }
 }
@@ -2181,7 +2196,83 @@ pub fn items_drop(
     index: Option<usize>,
     items: &gpui::ExternalItems,
 ) -> Option<Msg> {
-    urls_drop(window, index, dropped_item_urls(items), None, true)
+    urls_drop(
+        window,
+        dropped_item_urls(items),
+        ardia_state::NewTab {
+            background: true,
+            index,
+            ..ardia_state::NewTab::default()
+        },
+    )
+}
+
+pub fn strip_items_drop(
+    window: &ardia_state::WindowId,
+    state: &ardia_state::BrowserState,
+    index: Option<usize>,
+    items: &gpui::ExternalItems,
+) -> Option<Msg> {
+    let after = index
+        .is_none()
+        .then(|| ardia_state::strip_mode::new_tab_position_in(state, window.as_str()))
+        .filter(|p| *p == ardia_state::settings::NewTabPosition::NextToCurrent)
+        .and_then(|_| state.active_tab(window.as_str()))
+        .map(|t| t.id.clone());
+    urls_drop(
+        window,
+        dropped_item_urls(items),
+        ardia_state::NewTab {
+            background: true,
+            index,
+            after,
+            ..ardia_state::NewTab::default()
+        },
+    )
+}
+
+pub fn row_items_drop(
+    window: &ardia_state::WindowId,
+    state: &ardia_state::BrowserState,
+    spot: Option<(usize, TabId)>,
+    items: &gpui::ExternalItems,
+) -> Option<Msg> {
+    let (index, target) = spot.unzip();
+    let target = target.as_ref();
+    let group = target
+        .and_then(|t| state.group_of(t.as_str()))
+        .map(|g| g.id.clone());
+    let pin = target
+        .and_then(|t| state.tab(t.as_str()))
+        .and_then(|t| t.pin.clone())
+        .filter(TabPin::is_row);
+    urls_drop(
+        window,
+        dropped_item_urls(items),
+        ardia_state::NewTab {
+            background: true,
+            index,
+            pin,
+            group,
+            ..ardia_state::NewTab::default()
+        },
+    )
+}
+
+pub fn folder_items_drop(
+    window: &ardia_state::WindowId,
+    group: GroupId,
+    items: &gpui::ExternalItems,
+) -> Option<Msg> {
+    urls_drop(
+        window,
+        dropped_item_urls(items),
+        ardia_state::NewTab {
+            background: true,
+            group: Some(group),
+            ..ardia_state::NewTab::default()
+        },
+    )
 }
 
 pub fn pinned_items_drop(
@@ -2190,15 +2281,22 @@ pub fn pinned_items_drop(
     items: &gpui::ExternalItems,
     pin: TabPin,
 ) -> Option<Msg> {
-    urls_drop(window, index, dropped_item_urls(items), Some(pin), true)
+    urls_drop(
+        window,
+        dropped_item_urls(items),
+        ardia_state::NewTab {
+            background: true,
+            index,
+            pin: Some(pin),
+            ..ardia_state::NewTab::default()
+        },
+    )
 }
 
 fn urls_drop(
     window: &ardia_state::WindowId,
-    index: Option<usize>,
     urls: Vec<String>,
-    pin: Option<TabPin>,
-    background: bool,
+    place: ardia_state::NewTab,
 ) -> Option<Msg> {
     let urls = distinct_urls(urls);
     if urls.is_empty() {
@@ -2211,10 +2309,9 @@ fn urls_drop(
                 window: window.clone(),
                 tab: ardia_state::NewTab {
                     url: Some(url),
-                    background: background || i > 0,
-                    index: index.map(|at| at + i),
-                    pin: pin.clone(),
-                    ..ardia_state::NewTab::default()
+                    background: place.background || i > 0,
+                    index: place.index.map(|at| at + i),
+                    ..place.clone()
                 },
             })
             .collect(),
@@ -2228,11 +2325,16 @@ pub fn sidebar_link_drop(
     let window_id = c.window.id.clone();
     let store = c.host.store().clone();
     move |items, window, cx| {
-        let index = store
-            .snapshot()
-            .window(window_id.as_str())
-            .map(|w| external_index(window_id.as_str(), &w.tab_ids).unwrap_or(w.tab_ids.len()));
-        if let Some(msg) = items_drop(&window_id, index, items) {
+        let state = store.snapshot();
+        let Some(w) = state.window(window_id.as_str()) else {
+            return;
+        };
+        let spot = external_spot(window_id.as_str(), &w.tab_ids);
+        let msg = match spot {
+            Some(spot) => row_items_drop(&window_id, &state, Some(spot), items),
+            None => items_drop(&window_id, Some(w.tab_ids.len()), items),
+        };
+        if let Some(msg) = msg {
             emit.send(msg, window, cx);
         }
         window.refresh();
@@ -2256,7 +2358,14 @@ pub fn file_drop(
     index: Option<usize>,
     paths: &gpui::ExternalPaths,
 ) -> Option<Msg> {
-    urls_drop(window, index, dropped_file_urls(paths.paths()), None, false)
+    urls_drop(
+        window,
+        dropped_file_urls(paths.paths()),
+        ardia_state::NewTab {
+            index,
+            ..ardia_state::NewTab::default()
+        },
+    )
 }
 
 pub fn carried_tabs(window: &str, tab: &TabId) -> Vec<TabId> {

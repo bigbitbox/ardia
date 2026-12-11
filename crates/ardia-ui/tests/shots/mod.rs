@@ -287,6 +287,10 @@ pub fn main() {
             "sidebar-link-drop",
             link_drop::shoot_a_link_dropped_on_the_sidebar,
         ),
+        (
+            "sidebar-link-drop-folders",
+            link_drop::shoot_link_drops_on_folders_and_dividers,
+        ),
         ("sidebar-text-size", sidebar_text::film_sidebar_text_sizes),
         (
             "little-ardia-app-link",
