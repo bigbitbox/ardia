@@ -436,33 +436,31 @@ fn a_link_dropped_on_a_pinned_folder_header_joins_the_folder(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn a_link_released_over_the_clear_divider_forgets_the_row_it_crossed(cx: &mut TestAppContext) {
-    let (browser, first, _) = pinned_beside_shown(cx, TabPin::Row);
-    let before = browser.tab_count();
-    let row = browser
-        .bounds(cx, selector("tab-row", &first))
-        .expect("the shown tab's row");
-    let divider = browser
-        .bounds(cx, "clear-divider")
-        .expect("the clear divider");
-    enter_link_at(&browser, cx, row.center());
-    assert!(
-        row_spot_held(&browser),
-        "the row marks where the link would land"
-    );
-    file_drop(
-        &browser,
-        cx,
-        gpui::FileDropEvent::Pending {
-            position: divider.center(),
-        },
-    );
-    assert!(
-        !row_spot_held(&browser),
-        "over the clear divider the rows stop marking a landing spot"
-    );
-    release_link_at(&browser, cx, divider.center());
-    assert_saved_in_background(&browser, &first, before, true);
+fn a_link_released_over_the_divider_or_header_forgets_the_row_it_crossed(cx: &mut TestAppContext) {
+    for area in ["clear-divider", "sidebar-header"] {
+        let (browser, first, _) = pinned_beside_shown(cx, TabPin::Row);
+        let before = browser.tab_count();
+        let row = browser
+            .bounds(cx, selector("tab-row", &first))
+            .expect("the shown tab's row");
+        let release = browser.bounds(cx, area).expect("the area").center();
+        enter_link_at(&browser, cx, row.center());
+        assert!(
+            row_spot_held(&browser),
+            "the row marks where the link would land"
+        );
+        file_drop(
+            &browser,
+            cx,
+            gpui::FileDropEvent::Pending { position: release },
+        );
+        assert!(
+            !row_spot_held(&browser),
+            "over {area} the rows stop marking a landing spot"
+        );
+        release_link_at(&browser, cx, release);
+        assert_saved_in_background(&browser, &first, before, true);
+    }
 }
 
 #[gpui::test]
