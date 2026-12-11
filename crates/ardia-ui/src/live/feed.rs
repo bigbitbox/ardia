@@ -185,11 +185,12 @@ pub fn folder_data(live: &LiveState, f: &LiveFolder, paused_minutes: Option<i64>
             Section::Documents,
         ]
         .into_iter()
-        .filter(|s| {
+        .flat_map(|s| {
             live.show_all
                 .get(&ardia_state::live::show_all_key(&f.id, s.key()))
-                .copied()
-                .unwrap_or(false)
+                .into_iter()
+                .flatten()
+                .map(move |window| (window.clone(), s))
         })
         .collect(),
         collapsed_stacks: live
@@ -238,6 +239,7 @@ pub fn command(
         LiveCommand::ShowAll { folder, section } => Msg::Live(StateCommand::ShowAllIn {
             folder,
             section: section.key().to_owned(),
+            window: window.clone(),
         }),
         LiveCommand::ToggleStack { stack } => Msg::Live(StateCommand::ToggleStack { stack }),
         LiveCommand::HideStack { folder, stack } => {

@@ -187,16 +187,28 @@ fn rows_page_sections_and_stacks() {
         ..pr("r", "acme/a", "rh", "main", 99)
     });
     let folder = s.folders[&f].clone();
-    let rows = folder_rows(&folder, &items, &s.show_all, PAGE_SIZE);
+    let rows = folder_rows(&folder, &items, "w-1", &s.show_all, PAGE_SIZE);
     assert!(matches!(
         rows.get(8),
         Some(FolderRow::More { count: 2, .. })
     ));
     assert!(matches!(&rows[9], FolderRow::Header { title, .. } if title == "Review Requests"));
-    s.show_all_in(&f, "authored");
+    s.apply_local(
+        &LiveCommand::ShowAllIn {
+            folder: f.clone(),
+            section: "authored".into(),
+            window: "w-1".into(),
+        },
+        0,
+    );
     assert_eq!(
-        folder_rows(&folder, &items, &s.show_all, PAGE_SIZE).len(),
+        folder_rows(&folder, &items, "w-1", &s.show_all, PAGE_SIZE).len(),
         12
+    );
+    assert_eq!(
+        folder_rows(&folder, &items, "w-2", &s.show_all, PAGE_SIZE),
+        rows,
+        "Show all in one window leaves another window's section paged"
     );
     let stacked = with_stacks(vec![
         pr("base", "r/r", "b1", "main", 1),
@@ -208,7 +220,7 @@ fn rows_page_sections_and_stacks() {
         .and_then(|p| p.stack.clone())
         .expect("stacked");
     assert_eq!((stack.position, stack.size), (1, 2));
-    let rows = folder_rows(&folder, &stacked, &BTreeMap::new(), PAGE_SIZE);
+    let rows = folder_rows(&folder, &stacked, "w-1", &BTreeMap::new(), PAGE_SIZE);
     assert!(matches!(&rows[0], FolderRow::Stack { items, .. } if items.len() == 2));
 
     let mut base = pr("base-r", "r/r", "b1", "main", 1);
