@@ -4069,20 +4069,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 }
             }
         })
-        .on_drop({
-            let emit = c.emit.clone();
-            let window = c.window.id.clone();
-            let store = c.host.store().clone();
-            move |items: &gpui::ExternalItems, w, cx| {
-                let index = crate::sidebar::strip_drag::external_dropped(&window);
-                let state = store.snapshot();
-                if let Some(msg) =
-                    crate::sidebar::drag::strip_items_drop(&window, &state, index, items)
-                {
-                    emit.send(msg, w, cx);
-                }
-            }
-        })
+        .on_drop(crate::sidebar::drag::strip_link_drop(c))
         .on_drag_move(move |event: &gpui::DragMoveEvent<TabDrag>, w, cx| {
             let b = w.bounds();
             let at = (

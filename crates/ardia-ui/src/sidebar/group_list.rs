@@ -680,20 +680,7 @@ fn header(
             }
         })
         .on_drag_move(crate::sidebar::drag::link_left_rows(c))
-        .on_drop({
-            let emit = c.emit.clone();
-            let window_id = c.window.id.clone();
-            let group = group.id.clone();
-            move |items: &gpui::ExternalItems, window, cx| {
-                crate::sidebar::drag::external_index(window_id.as_str(), &[]);
-                if let Some(msg) =
-                    crate::sidebar::drag::folder_items_drop(&window_id, group.clone(), items)
-                {
-                    emit.send(msg, window, cx);
-                }
-                window.refresh();
-            }
-        })
+        .on_drop(crate::sidebar::drag::folder_link_drop(c, &group.id))
         .when(into_now, |this| this.bg(p.tab_pressed))
         .child(folder_or_icon_ajar(
             c,
