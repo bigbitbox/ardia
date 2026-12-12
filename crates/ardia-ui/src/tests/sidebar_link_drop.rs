@@ -3,7 +3,7 @@ use ardia_state::settings::SettingsPatch;
 use ardia_state::{Action, TabId};
 use gpui::{AppContext as _, InputEvent as _, Pixels, Point, TestAppContext, point, px};
 
-use super::support::{Browser, peeking, tab_selector as selector};
+use super::support::{Browser, SteppedClock, peeking, tab_selector as selector};
 use crate::msg::Msg;
 
 const DROPPED: &str = "https://dropped.example/saved";
@@ -491,6 +491,7 @@ fn a_link_released_over_the_divider_or_header_forgets_the_row_it_crossed(cx: &mu
             .bounds(cx, selector("tab-row", &first))
             .expect("the shown tab's row");
         let release = browser.bounds(cx, area).expect("the area").center();
+        let _frozen = SteppedClock::start();
         enter_link_at(&browser, cx, row.center());
         assert!(
             row_spot_held(&browser),
