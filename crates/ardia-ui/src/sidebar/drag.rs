@@ -5934,10 +5934,12 @@ pub(super) mod tests {
         let window = ardia_state::WindowId::from("w");
         let Some(Msg::Stores(actions)) = urls_drop(
             &window,
-            Some(0),
             vec!["https://x.test/".into(), "https://x.test/".into()],
-            None,
-            true,
+            ardia_state::NewTab {
+                background: true,
+                index: Some(0),
+                ..ardia_state::NewTab::default()
+            },
         ) else {
             panic!("a drop with a URL opens a tab");
         };
