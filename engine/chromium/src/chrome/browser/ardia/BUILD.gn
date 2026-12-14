@@ -118,7 +118,6 @@ if (is_mac) {
     "ac_external_apps.h",
     "ac_external_apps.mm",
     "ac_reauth.cc",
-    "ac_web_apps.cc",
     "pip/ac_pip_mac.mm",
   ]
 }
@@ -172,6 +171,7 @@ if (!is_win) {
     "ac_local_storage.cc",
     "ac_passwords_page.cc",
     "ac_registrable_domains.cc",
+    "ac_web_apps.cc",
   ]
 }
 
