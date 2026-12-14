@@ -4217,19 +4217,20 @@ mod tests {
         engine.reload_ignoring_cache(tab).unwrap();
         engine.find(tab, "rust", false).unwrap();
         engine.show_devtools_panel(tab, "console").unwrap();
-        assert!(matches!(
-            engine.set_zoom(tab, 1.5),
-            Err(EngineError::Unsupported(_))
-        ));
+        engine.set_zoom(tab, 1.5).unwrap();
         let calls = host.calls.lock().clone();
         let methods: Vec<_> = calls
             .iter()
             .skip(1)
             .map(|(_, args, _)| args["method"].as_str().unwrap().to_owned())
             .collect();
-        assert_eq!(methods, ["loadUrl", "forceReload", "find", "showDevTools"]);
+        assert_eq!(
+            methods,
+            ["loadUrl", "forceReload", "find", "showDevTools", "setZoom"]
+        );
         assert_eq!(calls[1].1["userInitiated"], json!(true));
         assert_eq!(calls[4].1["panel"], json!("console"));
+        assert_eq!(calls[5].1["zoom"], json!(1.5));
         assert_eq!(engine.navigation_entries(tab).unwrap()[0].title, "A");
         assert_eq!(
             engine.security_info(tab).unwrap().level,
