@@ -140,12 +140,12 @@ struct LinkSpace {
 }
 
 pub(crate) struct PendingLink {
-    window: WindowId,
-    opener: TabId,
+    pub(crate) window: WindowId,
+    pub(crate) opener: TabId,
     opener_engine: Option<EngineTabId>,
     profile: Option<ProfileId>,
     container: Option<ardia_state::ContainerId>,
-    disposition: String,
+    pub(crate) disposition: String,
 }
 
 impl PendingLink {
@@ -2402,6 +2402,15 @@ impl AppCoordinator {
     }
 
     fn gate_link_tab(&self, tab: EngineTabId, pending: PendingLink, info: TabInfo) {
+        if !crate::control_decide::is_gated_url(&info.url)
+            && self.opens_link_in_installed_app(&pending, &info)
+        {
+            self.bridge.lock().closing_tabs.insert(tab);
+            if let Some(engine) = self.engine() {
+                let _ = engine.close_now(tab);
+            }
+            return;
+        }
         if !crate::control_decide::is_gated_url(&info.url) {
             return self.list_link_tab(tab, pending, info, None);
         }

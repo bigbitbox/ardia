@@ -15,6 +15,8 @@ const MULTI_PROFILE_DIR: &str = "-";
 pub struct InstalledApp {
     pub name: String,
     pub path: PathBuf,
+    pub app_id: Option<String>,
+    pub profile_folder: Option<String>,
 }
 
 #[derive(Clone)]
@@ -81,6 +83,99 @@ impl AppCoordinator {
         let path = app.path.to_string_lossy().to_string();
         self.open_file_path_or(&path, failed)
     }
+
+    pub(crate) fn installed_app_for_profile(
+        &self,
+        profile: &ardia_state::ProfileId,
+        url: &str,
+    ) -> Option<InstalledApp> {
+        if !cfg!(target_os = "macos") || self.config.scratch {
+            return None;
+        }
+        let state = self.store.snapshot();
+        if profile.is_incognito() {
+            return None;
+        }
+        let profile_folder =
+            crate::reconcile::chromium_profile_folder(&state.engine_profile(profile));
+        let data_dir = self.config.data_dir.as_ref()?;
+        let home = std::env::var_os("HOME")?;
+        let folder = ShimsFolder {
+            dir: PathBuf::from(home).join(SHIMS_SUBPATH),
+            chromium_dir: data_dir.join(crate::adopt::ENGINE_DIR),
+            profile_folder,
+        };
+        installed_app_matching(&folder, url, Instant::now())
+    }
+
+    pub(crate) fn opens_link_in_installed_app(
+        &self,
+        pending: &crate::events_pump::PendingLink,
+        info: &ardia_engine::TabInfo,
+    ) -> bool {
+        if !matches!(pending.disposition.as_str(), "foreground_tab" | "window") {
+            return false;
+        }
+        let state = self.store.snapshot();
+        if state
+            .window(pending.window.as_str())
+            .is_none_or(|window| window.kind != ardia_state::windows::WindowKind::Main)
+        {
+            return false;
+        }
+        let Some(listed) = state.tab(pending.opener.as_str()) else {
+            return false;
+        };
+        let profile = listed.profile_id.clone();
+        let webkit = self.runs_in_webkit(&pending.opener);
+        let app = self.installed_app_for_profile(&profile, &info.url);
+        let Some(app) = app.filter(|app| {
+            captures_link_for_app(
+                state.settings.open_links_in_apps,
+                profile.is_incognito(),
+                webkit,
+                Some(app),
+            )
+        }) else {
+            return false;
+        };
+        if self.open_link_in_installed_app(&info.url, &app, &profile) {
+            ardia_telemetry::counts::count("links_opened_in_apps");
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn open_link_in_installed_app(
+        &self,
+        url: &str,
+        app: &InstalledApp,
+        profile: &ardia_state::ProfileId,
+    ) -> bool {
+        let Some(app_id) = app.app_id.clone() else {
+            return false;
+        };
+        let Some(dir) = self.service_profile_dir(profile) else {
+            return false;
+        };
+        let Some(engine) = self.engine() else {
+            return false;
+        };
+        let url = url.to_owned();
+        self.spawn(async move {
+            match ardia_engine::Services::new(engine.as_ref(), &dir)
+                .web_apps()
+                .launch(&app_id, &url)
+                .await
+            {
+                Ok(_) => {}
+                Err(problem) => {
+                    log::debug!("{url} didn't open in an installed app: {problem}")
+                }
+            }
+        });
+        true
+    }
 }
 
 pub(crate) fn installed_app_matching(
@@ -110,8 +205,22 @@ pub(crate) fn installed_app_matching(
             .map(|app| InstalledApp {
                 name: app.name.clone(),
                 path: app.path.clone(),
+                app_id: app
+                    .shortcut_id
+                    .clone()
+                    .or_else(|| app_id_from_data_dir(&app.user_data_dir).map(str::to_owned)),
+                profile_folder: profile_folder_of(app, folder),
             })
     })
+}
+
+pub(crate) fn captures_link_for_app(
+    setting_on: bool,
+    is_incognito: bool,
+    webkit: bool,
+    app: Option<&InstalledApp>,
+) -> bool {
+    setting_on && !is_incognito && !webkit && app.is_some()
 }
 
 fn refresh_shims(cache: &mut ShimsCache, dir: &Path, same_dirs: bool) {
@@ -186,6 +295,17 @@ fn app_id_from_data_dir(path: &Path) -> Option<&str> {
         .and_then(OsStr::to_str)
         .and_then(|name| name.strip_prefix("_crx_"))
         .filter(|id| !id.is_empty())
+}
+
+fn profile_folder_of(app: &ShimApp, folder: &ShimsFolder) -> Option<String> {
+    let relative = app.user_data_dir.strip_prefix(&folder.chromium_dir).ok()?;
+    match relative.components().next() {
+        Some(Component::Normal(first)) => {
+            let name = first.to_str()?;
+            (name != MULTI_PROFILE_DIR).then(|| name.to_owned())
+        }
+        _ => None,
+    }
 }
 
 fn read_app_shim_profiles(path: &Path) -> std::io::Result<HashMap<String, Vec<String>>> {
@@ -724,5 +844,49 @@ mod tests {
             origin_of("http://é.example/"),
             Some("http://xn--9ca.example".into())
         );
+    }
+
+    #[test]
+    fn a_matched_app_names_its_app_id_and_profile_folder() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let scratch = tempfile::tempdir().unwrap();
+        write_shim_with(
+            scratch.path(),
+            "YouTube",
+            "https://www.youtube.com/",
+            &web_app_dir("Profile work", "_crx_ytapp"),
+            Some("ytapp"),
+            None,
+        );
+        write_shim(
+            scratch.path(),
+            "Notes",
+            "https://notes.test/",
+            &web_app_dir("Default", "_crx_2"),
+        );
+        let f = folder(scratch.path(), "Profile work");
+        clear_injected_shims();
+        let matched = matching(&f, "https://www.youtube.com/watch?v=1").unwrap();
+        assert_eq!(matched.app_id.as_deref(), Some("ytapp"));
+        assert_eq!(matched.profile_folder.as_deref(), Some("Profile work"));
+        let notes = matching(&folder(scratch.path(), "Default"), "https://notes.test/x").unwrap();
+        assert_eq!(notes.app_id.as_deref(), Some("2"));
+        assert_eq!(notes.profile_folder.as_deref(), Some("Default"));
+        clear_injected_shims();
+    }
+
+    #[test]
+    fn links_are_captured_only_for_a_matching_app_outside_private_and_webkit() {
+        let app = InstalledApp {
+            name: "YouTube".into(),
+            path: PathBuf::from("/Applications/YouTube.app"),
+            app_id: Some("ytapp".into()),
+            profile_folder: Some("Default".into()),
+        };
+        assert!(captures_link_for_app(true, false, false, Some(&app)));
+        assert!(!captures_link_for_app(false, false, false, Some(&app)));
+        assert!(!captures_link_for_app(true, true, false, Some(&app)));
+        assert!(!captures_link_for_app(true, false, true, Some(&app)));
+        assert!(!captures_link_for_app(true, false, false, None));
     }
 }

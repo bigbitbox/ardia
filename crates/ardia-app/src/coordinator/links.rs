@@ -242,6 +242,16 @@ impl AppCoordinator {
             log::info!("dropped a link for a private window whose profile is gone");
             return;
         };
+        let profile = plan.profile().clone();
+        if !matches!(plan, LinkPlan::NewWindow { kind: WindowKind::LittleArdia, .. })
+            && !plan.is_incognito()
+            && state.settings.open_links_in_apps
+            && let Some(app) = self.installed_app_for_profile(&profile, &url)
+            && self.open_link_in_installed_app(&url, &app, &profile)
+        {
+            ardia_telemetry::counts::count("external_links_opened_in_apps");
+            return;
+        }
         match plan {
             LinkPlan::NewTab {
                 window,

@@ -154,6 +154,7 @@ pub const DESCRIBED: &[(&str, &str)] = &[
     ("mouseGestures", "must be true or false"),
     ("middleClickAutoscroll", "must be true or false"),
     ("openLinksInLittleArdia", "must be true or false"),
+    ("openLinksInApps", "must be true or false"),
     ("littleArdiaOpensNewTabLinks", "must be true or false"),
     ("littleArdiaShortcutFromAnyApp", "must be true or false"),
     ("littleArdiaSize", "must be a list of 2 numbers above 0"),

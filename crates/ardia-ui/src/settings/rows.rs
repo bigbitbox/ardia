@@ -975,6 +975,9 @@ pub const ROWS: &[Row] = &[
         .keys("close tab closing closing tab closing a tab tab closing tab close after closing after close close behavior close behaviour cmd w next tab previous tab tab above tab to the left tab below tab to the right neighbour neighbor adjacent adjacent tab last used previously active focus select activate mru arc chrome firefox"),
     row("tabs.openLinksInLittleArdia", Tabs, "Links", "Open links from other apps in Little Ardia", Control::Custom(C::LinksInLittleArdia))
         .keys("little ardia little arc arc little window small window mini window external links links from other apps open links discord slack mail messages"),
+    row("tabs.openLinksInApps", Tabs, "Links", "Open links in installed apps", Toggle("openLinksInApps"))
+        .explains("Links to a site you installed as an app open in that app.")
+        .keys("installed app pwa web app open links target blank new tab external links site installed"),
     row("tabs.littleArdiaOpensNewTabLinks", Tabs, "Links", "Keep new-tab links inside a Little Ardia window", Toggle("littleArdiaOpensNewTabLinks"))
         .explains("New-tab links load in place. ⌘-click still opens behind.")
         .keys("target blank new tab links inside little ardia load right there behind command click"),

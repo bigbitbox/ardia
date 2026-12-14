@@ -17,6 +17,22 @@ pub enum LinkPlan {
     },
 }
 
+impl LinkPlan {
+    pub fn profile(&self) -> &ProfileId {
+        match self {
+            LinkPlan::NewTab { profile, .. } | LinkPlan::NewWindow { profile, .. } => profile,
+        }
+    }
+
+    pub fn is_incognito(&self) -> bool {
+        match self {
+            LinkPlan::NewTab { profile, .. } | LinkPlan::NewWindow { profile, .. } => {
+                profile.is_incognito()
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Batch {
     pub index: usize,

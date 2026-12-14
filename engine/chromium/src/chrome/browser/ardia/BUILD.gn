@@ -118,6 +118,7 @@ if (is_mac) {
     "ac_external_apps.h",
     "ac_external_apps.mm",
     "ac_reauth.cc",
+    "ac_web_apps.cc",
     "pip/ac_pip_mac.mm",
   ]
 }
@@ -238,6 +239,7 @@ source_set("ardia") {
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/views/overlay",
     "//chrome/browser/ui/zoom",
+    "//chrome/browser/web_applications",
     "//chrome/common",
     "//chrome/common/extensions/api",
     "//components/autofill/core/browser",
