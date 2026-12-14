@@ -562,11 +562,19 @@ impl<T: DesktopTransport> DesktopEngine<T> {
 
     pub(super) fn tab_op_command(&self, tab: EngineTabId, command: TabCommand) -> EngineResult<()> {
         let payload = match command {
+            TabCommand::SetZoom { factor } if !self.transport.speaks_v2() => {
+                return self.set_zoom_by_tab_call(tab, factor);
+            }
             TabCommand::SetZoom { factor } => json!({ "op": "setZoom", "zoom": factor }),
             command => payload_of(&command)?,
         };
         self.now("tab.op", self.tab_target(tab, payload))
             .map(|_| ())
+    }
+
+    fn set_zoom_by_tab_call(&self, tab: EngineTabId, factor: f64) -> EngineResult<()> {
+        let (args, native) = self.tab_call(tab, "setZoom", json!({ "zoom": factor }))?;
+        self.sync("tab.call", args, native).map(|_| ())
     }
 
     pub(super) fn tab_action_op(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {
@@ -951,8 +959,7 @@ mod tests {
             Err(EngineError::Unsupported(_))
         ));
         assert!(matches!(
-            s.engine
-                .tab_command(s.tab, TabCommand::SetZoom { factor: 1.5 }),
+            s.engine.tab_command(s.tab, TabCommand::CloseDevTools),
             Err(EngineError::Unsupported(_))
         ));
         assert!(s.engine.ask_before_leaving(s.tab).block().unwrap());
@@ -1425,39 +1432,146 @@ mod tests {
     }
 
     #[test]
-    fn every_engine_host_reads_the_zoom_keys_ardia_sends() {
+    fn a_v1_engine_restores_zoom_through_the_tab_call_it_answers() {
+        let s = setup(false);
+        let key = key_of(&s);
+        s.engine
+            .tab_command(s.tab, TabCommand::SetZoom { factor: 1.25 })
+            .unwrap();
+        assert_eq!(
+            last(&s.host),
+            (
+                "tab.call".into(),
+                json!({ "method": "setZoom", "zoom": 1.25, "key": key }),
+                WINDOW
+            )
+        );
+        answer(&s.host, "tab.call ", json!({ "error": "unknown method" }));
+        assert!(matches!(
+            s.engine
+                .tab_command(s.tab, TabCommand::SetZoom { factor: 1.5 }),
+            Err(EngineError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn every_engine_host_accepts_the_verb_and_routes_the_zoom_ardia_sends() {
         let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let read = |path: &str| {
             std::fs::read_to_string(repo.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
         };
-        let shared = read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc");
-        let branch = |opening: &str| {
-            let rest = &shared[shared.find(opening).unwrap_or_else(|| panic!("{opening}"))..];
-            rest[..rest.find("return true;").expect("the branch answers")].to_owned()
+        let squeeze = |text: &str| text.split_whitespace().collect::<String>();
+        let function = |text: &str, signature: &str| {
+            let rest = &text[text
+                .find(signature)
+                .unwrap_or_else(|| panic!("{signature}"))..];
+            squeeze(&rest[..rest.find("\n}\n").expect("the function ends")])
         };
-        assert!(branch(r#"op == "setZoom""#).contains(r#"FindDouble("zoom")"#));
-        assert!(branch(r#"method == "zoomStep""#).contains(r#"OptionalIntArg(args, "direction")"#));
-        for host in [
-            "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc",
-            "scripts/windows/engine/src/ardia/win/tab_calls.cc",
+        let shared_text =
+            read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc");
+        let shared = squeeze(&shared_text);
+        let shared_calls = function(&shared_text, "bool DispatchDesktopTabCall(");
+        let shared_ops = function(&shared_text, "bool DispatchDesktopTabOp(");
+        let reads = |name: &str, field: &str| {
+            let opening = format!(r#"=="{name}")"#);
+            shared.match_indices(&opening).any(|(at, _)| {
+                let rest = &shared[at..];
+                rest[..rest.find("returntrue;").unwrap_or(rest.len())]
+                    .contains(&format!(r#""{field}")"#))
+            })
+        };
+        let speaks_v2 = |header: &str| {
+            let text = read(header);
+            let line = text
+                .lines()
+                .find(|line| line.starts_with("#define ARDIA_ENGINE_API_VERSION "))
+                .unwrap_or_else(|| panic!("{header} names its API version"));
+            line.rsplit(' ').next().unwrap().parse::<u32>().unwrap() >= 2
+        };
+        let commands = [
+            TabCommand::SetZoom { factor: 1.25 },
+            TabCommand::ZoomStep { direction: -1 },
+        ];
+        for (name, header, sources) in [
+            (
+                "Linux",
+                "engine/ardiacore-linux/src/ardia/linux/public/ardia_engine_api.h",
+                &["engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc"][..],
+            ),
+            (
+                "Windows",
+                "scripts/windows/engine/inputs/EngineApi.h",
+                &[
+                    "scripts/windows/engine/src/ardia/win/host.cc",
+                    "scripts/windows/engine/src/ardia/win/tab_calls.cc",
+                ][..],
+            ),
         ] {
-            let text = read(host);
-            assert!(
-                text.contains("DispatchDesktopTabOp(") && text.contains("DispatchDesktopTabCall("),
-                "{host} answers zoom through the shared desktop layer"
-            );
+            let host = squeeze(&sources.iter().map(|path| read(path)).collect::<String>());
+            let gated_ops = host
+                .split_once("constboolis_tab_op=")
+                .filter(|_| host.contains("if(is_tab_op&&ardia::desktop::DispatchDesktopTabOp("))
+                .map_or("", |(_, rest)| rest.split(';').next().unwrap());
+            let forwards_ops = host
+                .contains(r#"ardia::desktop::DispatchDesktopTabOp(contents,StringArg(args,"op")"#)
+                || host.contains("ardia::desktop::DispatchDesktopTabOp(contents,op,");
+            let s = setup(speaks_v2(header));
+            for command in commands.clone() {
+                s.engine.tab_command(s.tab, command).unwrap();
+                let (verb, args, _) = last(&s.host);
+                assert!(
+                    host.contains(&format!(r#"verb=="{verb}""#)),
+                    "the {name} host answers the {verb} Ardia sends it"
+                );
+                let fields = args.as_object().unwrap();
+                let named = |field: &str| fields[field].as_str().unwrap().to_owned();
+                let (routed, method) = match verb.as_str() {
+                    "tab.op" => (
+                        forwards_ops && shared_ops.contains(&format!(r#"op=="{}""#, named("op"))),
+                        named("op"),
+                    ),
+                    "tab.call" => {
+                        let method = named("method");
+                        let wanted = format!(r#"method=="{method}""#);
+                        let by_op = gated_ops.contains(&wanted)
+                            && shared_ops.contains(&format!(r#"op=="{method}""#));
+                        (by_op || shared_calls.contains(&wanted), method)
+                    }
+                    other => panic!("zoom left as {other}"),
+                };
+                assert!(routed, "the {name} host routes {method} sent as {verb}");
+                for field in fields
+                    .keys()
+                    .filter(|f| !["op", "method", "key"].contains(&f.as_str()))
+                {
+                    assert!(reads(&method, field), "{method} on {name} reads `{field}`");
+                }
+            }
         }
-        let mac = read("crates/ardia-engine/src/macos/bridge.mm");
-        assert!(mac.contains(r#"@"setZoom" : TAB_VOID(tab.zoomFactor = Num(a, @"factor"))"#));
-        assert!(mac.contains(r#"@"zoomStep" : TAB_VOID([tab zoomStep:Int(a, @"direction")])"#));
-        assert_eq!(
-            payload_of(&TabCommand::SetZoom { factor: 1.25 }).unwrap(),
-            json!({ "op": "setZoom", "factor": 1.25 })
-        );
-        assert_eq!(
-            payload_of(&TabCommand::ZoomStep { direction: -1 }).unwrap(),
-            json!({ "op": "zoomStep", "direction": -1 })
-        );
+        let mac = squeeze(&read("crates/ardia-engine/src/macos/bridge.mm"));
+        for (command, call) in [
+            (
+                TabCommand::SetZoom { factor: 1.25 },
+                "tab.zoomFactor=Num(a,@\"factor\")",
+            ),
+            (
+                TabCommand::ZoomStep { direction: -1 },
+                "[tabzoomStep:Int(a,@\"direction\")]",
+            ),
+        ] {
+            let sent = payload_of(&command).unwrap();
+            let op = sent["op"].as_str().unwrap();
+            assert!(
+                mac.contains(&format!(r#"@"{op}":TAB_VOID({call})"#)),
+                "the macOS bridge answers {op}"
+            );
+            for field in sent.as_object().unwrap().keys().filter(|f| *f != "op") {
+                assert!(
+                    call.contains(&format!(r#"@"{field}""#)),
+                    "macOS reads `{field}`"
+                );
+            }
+        }
     }
 
     #[test]

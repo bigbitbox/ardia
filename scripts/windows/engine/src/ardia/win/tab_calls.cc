@@ -809,7 +809,7 @@ bool CallTabMethod(content::WebContents* contents,
   hooks.evaluate_requires_live_frame = false;
   const bool is_tab_op = method == "executeExtensionAction" ||
                          method == "actionStates" ||
-                         method == "sidePanelUrl";
+                         method == "sidePanelUrl" || method == "setZoom";
   if (is_tab_op && ardia::desktop::DispatchDesktopTabOp(
                        contents, method, args, done, hooks)) {
     return true;
