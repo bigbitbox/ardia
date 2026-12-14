@@ -1336,10 +1336,13 @@ MEDIA_ROUTING_PROGRAM = r"""
 #include <cassert>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 #include "ardia/desktop/ac_desktop_media_policy.h"
 
 namespace base {
+template <typename Function>
+Function* BindRepeating(Function* function) { return function; }
 struct DictValue {
   std::string action;
   std::optional<double> seconds;
@@ -1351,6 +1354,7 @@ using ListValue = DictValue;
 struct Value {
   Value() = default;
   explicit Value(const char*) {}
+  explicit Value(DictValue) {}
 };
 std::optional<std::string> WriteJson(const DictValue& args) { return args.action; }
 std::u16string UTF8ToUTF16(const std::string& text) { return {text.begin(), text.end()}; }
@@ -1469,13 +1473,74 @@ class LinuxPageMedia {
   explicit LinuxPageMedia(content::WebContents* contents) : contents_(contents) {}
   content::WebContents* web_contents() const { return contents_; }
   bool SessionPlaying() const { return false; }
-  content::RenderFrameHost* VideoFrame() const;
   void MediaCommand(const base::ListValue& args, Done done);
 
  private:
   content::WebContents* contents_;
 };
 @LINUX@
+}
+
+namespace ardia::desktop {
+struct DesktopTabCallReply {
+  int* replies;
+  void Run(base::Value) && { ++*replies; }
+};
+using DesktopTabPlatformOpFunction = void(content::WebContents*, const base::DictValue&, DesktopTabCallReply);
+struct DesktopTabPlatformOp {
+  DesktopTabPlatformOp() = default;
+  DesktopTabPlatformOp(DesktopTabPlatformOpFunction* function) : run(function) {}
+  DesktopTabPlatformOpFunction* run = nullptr;
+  explicit operator bool() const { return run != nullptr; }
+  void Run(content::WebContents* contents, const base::DictValue& args, DesktopTabCallReply reply) const {
+    run(contents, args, std::move(reply));
+  }
+};
+struct DesktopTabCallHooks {
+  DesktopTabPlatformOp media_command;
+};
+base::DictValue OkDict() { return {}; }
+std::string StringArg(const base::DictValue& args, std::string_view) { return args.action; }
+void ReplyOk(DesktopTabCallReply& reply) { std::move(reply).Run(base::Value(OkDict())); }
+bool DispatchMediaTabCall(content::WebContents* contents, std::string_view method, const base::DictValue& args,
+                          DesktopTabCallReply& reply, const DesktopTabCallHooks& hooks) {
+@DISPATCH@
+  return false;
+}
+}
+
+namespace ardiacore {
+using ardia::desktop::OkDict;
+using ardia::desktop::StringArg;
+@APP_HOST_MEDIA@
+ardia::desktop::DesktopTabCallHooks LinuxAppHostTabCallHooks() {
+  ardia::desktop::DesktopTabCallHooks hooks;
+@APP_HOST_HOOK@
+  return hooks;
+}
+}
+
+void RouteLinuxAppHostTabCallsThroughVideoReports() {
+  content::WebContents tab;
+  content::RenderFrameHost iframe;
+  tab.main.child = &iframe;
+  iframe.parent = &tab.main;
+  const ardiacore::LinuxPageDocumentVideo playing{true, true};
+  iframe.video = &playing;
+  const ardia::desktop::DesktopTabCallHooks hooks = ardiacore::LinuxAppHostTabCallHooks();
+  int replies = 0;
+  ardia::desktop::DesktopTabCallReply reply{&replies};
+  assert(ardia::desktop::DispatchMediaTabCall(&tab, "mediaCommand", {"rate", 2}, reply, hooks));
+  assert(replies == 1 && iframe.calls == 1 && tab.main.calls == 0);
+  iframe.video = nullptr;
+  ardia::desktop::DesktopTabCallReply fallback{&replies};
+  assert(ardia::desktop::DispatchMediaTabCall(&tab, "mediaCommand", {"rate", 1.5}, fallback, hooks));
+  assert(replies == 2 && iframe.calls == 1 && tab.main.calls == 1);
+  content::MediaSession session{&iframe};
+  tab.session = &session;
+  ardia::desktop::DesktopTabCallReply routed{&replies};
+  assert(ardia::desktop::DispatchMediaTabCall(&tab, "mediaCommand", {"seekBy", 15}, routed, hooks));
+  assert(replies == 3 && iframe.calls == 2 && tab.main.calls == 1);
 }
 
 void RouteThroughLinuxVideoReports() {
@@ -1550,6 +1615,8 @@ int main(int argc, char** argv) {
     RouteThroughLinuxVideoReports();
   } else if (platform == "inline-frames") {
     KeepRoutedInlineFrames();
+  } else if (platform == "linux-app-host-tab-call") {
+    RouteLinuxAppHostTabCallsThroughVideoReports();
   } else {
     using ardia::desktop::RunDesktopMediaCommand;
     RunDesktopMediaCommand(&tab, "seekBy", 15);
@@ -1607,18 +1674,33 @@ class MediaPolicyTests(unittest.TestCase):
             start = source.index(f'{signature}(')
             return source[start:source.index('\n}', start) + 2]
 
+        def media_dispatch(path):
+            source = path.read_text()
+            start = source.index('  if (method == "mediaCommand") {')
+            return source[start:source.index('\n  }\n', start) + 4]
+
+        def app_host_media_hook(path):
+            source = path.read_text()
+            start = source.index('DesktopTabCallHooks TabCallHooks(')
+            hooks = source[start:source.index('\n  }\n', start)]
+            return '\n'.join(re.findall(r'^\s*hooks\.media_command = [^;]*;', hooks, re.M))
+
         linux_media = LINUX / 'ac_linux_page_media.cc'
+        app_host = LINUX / 'ac_linux_app_host.cc'
         program = MEDIA_ROUTING_PROGRAM.replace('@DESKTOP@', function(DESKTOP / 'ac_desktop_tab_calls.cc', 'void RunDesktopMediaCommand'))
         program = program.replace('@WINDOWS@', function(WIN / 'tab_calls.cc', 'void MediaCommand'))
-        program = program.replace('@LINUX@', function(linux_media, 'content::RenderFrameHost* LinuxPageMedia::VideoFrame')
+        program = program.replace('@LINUX@', function(linux_media, 'content::RenderFrameHost* LinuxReportedVideoFrame')
                                   + '\n' + function(linux_media, 'void LinuxPageMedia::MediaCommand'))
+        program = program.replace('@DISPATCH@', media_dispatch(DESKTOP / 'ac_desktop_tab_calls.cc'))
+        program = program.replace('@APP_HOST_MEDIA@', function(app_host, 'void RunLinuxTabMediaCommand'))
+        program = program.replace('@APP_HOST_HOOK@', app_host_media_hook(app_host))
         with tempfile.TemporaryDirectory(prefix='ardia-media-routing-') as scratch:
             unit = pathlib.Path(scratch, 'routing.cc')
             unit.write_text(program)
             binary = unit.with_suffix('')
             subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
                             '-I', str(SOURCE), str(unit), '-o', str(binary)], check=True, timeout=120)
-            for platform in ('linux', 'windows', 'linux-video-reports', 'inline-frames'):
+            for platform in ('linux', 'windows', 'linux-video-reports', 'inline-frames', 'linux-app-host-tab-call'):
                 with self.subTest(platform=platform):
                     subprocess.run([str(binary), platform], check=True, timeout=60)
 
