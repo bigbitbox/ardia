@@ -899,13 +899,7 @@ impl Shell {
                 }
             }
         };
-        if let Some(role) = crate::window_roles::browser_role(kind) {
-            let _ = handle.update(cx, |_, native_window, _| {
-                if let Some(native) = crate::window_frames::utility_native(native_window) {
-                    crate::window_roles::float_for_window_managers(native, role);
-                }
-            });
-        }
+        crate::window_roles::mark_browser_window(handle, &window, kind, cx);
         self.coordinator
             .register_gpui_window(window.clone(), handle);
         #[cfg(target_os = "macos")]
@@ -977,8 +971,12 @@ impl Shell {
     }
 
     fn show_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
+        let background = self.coordinator.config().background;
         if let Some(handle) = self.utility.get(&kind).copied() {
-            let background = self.coordinator.config().background;
+            let _ = handle.update(cx, |_, window, _| {
+                crate::window_roles::float_utility(window, kind)
+            });
+            crate::window_roles::bring_app_forward(background, cx);
             if ardia_ui::bring_forward_utility(handle, !background, cx) {
                 return;
             }
@@ -1011,9 +1009,9 @@ impl Shell {
         }
         let handle = match opened {
             Ok(handle) => {
-                let background = self.coordinator.config().background;
+                crate::window_roles::bring_app_forward(background, cx);
                 let _ = handle.update(cx, |_, window, _| {
-                    float_utility(window, kind);
+                    crate::window_roles::float_utility(window, kind);
                     let placed =
                         crate::window_frames::utility_native(window).is_some_and(|native| {
                             crate::window_frames::place_utility(native, kind, !background)
@@ -1031,7 +1029,9 @@ impl Shell {
                 log::info!("ardia-ui didn't open {kind:?} ({problem}), so a placeholder stands in");
                 match open_placeholder(cx, &self.coordinator, None, utility::title(kind), None) {
                     Ok(handle) => {
-                        let _ = handle.update(cx, |_, window, _| float_utility(window, kind));
+                        let _ = handle.update(cx, |_, window, _| {
+                            crate::window_roles::float_utility(window, kind)
+                        });
                         handle
                     }
                     Err(problem) => {
@@ -1834,15 +1834,6 @@ fn prewarm_ui_fonts(cx: &App) {
             text.prewarm_fonts(&fonts);
         })
         .detach();
-}
-
-fn float_utility(window: &mut gpui::Window, kind: UtilityWindowKind) {
-    if let Some(native) = crate::window_frames::utility_native(window) {
-        crate::window_roles::float_for_window_managers(
-            native,
-            crate::window_roles::utility_role(kind),
-        );
-    }
 }
 
 fn follow_platform_focus(coordinator: &AppCoordinator, cx: &App) {

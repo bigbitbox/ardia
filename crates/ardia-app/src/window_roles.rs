@@ -1,4 +1,5 @@
 use ardia_engine::NativeWindowHandle;
+use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
 use ardia_ui::host::UtilityWindowKind;
 
@@ -12,7 +13,7 @@ impl WindowRole {
     pub const fn subrole(self) -> &'static str {
         match self {
             WindowRole::Dialog => "AXDialog",
-            WindowRole::Floating => "AXSystemFloatingWindow",
+            WindowRole::Floating => "AXFloatingWindow",
         }
     }
 }
@@ -31,6 +32,104 @@ pub fn utility_role(kind: UtilityWindowKind) -> WindowRole {
 
 pub fn browser_role(kind: WindowKind) -> Option<WindowRole> {
     (kind == WindowKind::LittleArdia).then_some(WindowRole::Floating)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowLayer {
+    Normal,
+    AboveOtherApps,
+}
+
+pub const NORMAL_LEVEL: isize = 0;
+pub const FLOATING_LEVEL: isize = 3;
+
+impl WindowLayer {
+    pub const fn level(self) -> isize {
+        match self {
+            WindowLayer::Normal => NORMAL_LEVEL,
+            WindowLayer::AboveOtherApps => FLOATING_LEVEL,
+        }
+    }
+}
+
+pub fn browser_layer(kind: WindowKind) -> WindowLayer {
+    if kind == WindowKind::LittleArdia {
+        WindowLayer::AboveOtherApps
+    } else {
+        WindowLayer::Normal
+    }
+}
+
+pub fn utility_layer(floating_window_open: bool) -> WindowLayer {
+    if floating_window_open {
+        WindowLayer::AboveOtherApps
+    } else {
+        WindowLayer::Normal
+    }
+}
+
+pub fn keep_above_other_apps(window: NativeWindowHandle) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        mac::keep_above_other_apps(window.0.cast())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        false
+    }
+}
+
+pub fn open_above_floating_windows(window: NativeWindowHandle) -> WindowLayer {
+    #[cfg(target_os = "macos")]
+    {
+        mac::open_above_floating_windows(window.0.cast())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window;
+        WindowLayer::Normal
+    }
+}
+
+pub fn mark_browser_window(
+    handle: gpui::AnyWindowHandle,
+    window: &WindowId,
+    kind: WindowKind,
+    cx: &mut gpui::App,
+) {
+    let role = browser_role(kind);
+    let layer = browser_layer(kind);
+    let kept = handle
+        .update(cx, |_, native_window, _| {
+            let native = crate::window_frames::utility_native(native_window)?;
+            if let Some(role) = role {
+                float_for_window_managers(native, role);
+            }
+            Some(layer == WindowLayer::AboveOtherApps && keep_above_other_apps(native))
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false);
+    if kept {
+        ardia_ui::sidebar::strip_drag::note_window_floating(window, true);
+    }
+}
+
+pub fn float_utility(window: &mut gpui::Window, kind: UtilityWindowKind) {
+    if let Some(native) = crate::window_frames::utility_native(window) {
+        float_for_window_managers(native, utility_role(kind));
+        open_above_floating_windows(native);
+    }
+}
+
+pub fn bring_app_forward(background: bool, cx: &mut gpui::App) {
+    #[cfg(target_os = "macos")]
+    if !background {
+        cx.activate(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (background, cx);
 }
 
 pub fn float_for_window_managers(window: NativeWindowHandle, role: WindowRole) {
@@ -66,7 +165,7 @@ mod mac {
     use objc2_foundation::NSString;
     use parking_lot::Mutex;
 
-    use super::WindowRole;
+    use super::{FLOATING_LEVEL, WindowLayer, WindowRole};
 
     static ROLE_KEY: u8 = 0;
     static HOOKED: Mutex<Vec<(usize, Imp)>> = Mutex::new(Vec::new());
@@ -143,6 +242,53 @@ mod mac {
         answer_for_class(unsafe { ffi::object_getClass(window) });
     }
 
+    pub fn keep_above_other_apps(window: *mut AnyObject) -> bool {
+        if window.is_null() {
+            return false;
+        }
+        unsafe {
+            let _: () = msg_send![window, setHidesOnDeactivate: false];
+            let _: () = msg_send![window, setLevel: FLOATING_LEVEL];
+        }
+        true
+    }
+
+    pub fn open_above_floating_windows(window: *mut AnyObject) -> WindowLayer {
+        if window.is_null() {
+            return WindowLayer::Normal;
+        }
+        let layer = super::utility_layer(another_floating_window_shows(window));
+        if layer == WindowLayer::AboveOtherApps {
+            unsafe {
+                let _: () = msg_send![window, setLevel: layer.level()];
+            }
+        }
+        layer
+    }
+
+    fn another_floating_window_shows(except: *mut AnyObject) -> bool {
+        let app = crate::main_thread::mac::app();
+        if app.is_null() {
+            return false;
+        }
+        unsafe {
+            let windows: Option<Retained<AnyObject>> = msg_send![app, windows];
+            let Some(windows) = windows else {
+                return false;
+            };
+            let count: usize = msg_send![&*windows, count];
+            (0..count).any(|index| {
+                let other: *mut AnyObject = msg_send![&*windows, objectAtIndex: index];
+                if other.is_null() || std::ptr::eq(other, except) {
+                    return false;
+                }
+                let visible: bool = msg_send![other, isVisible];
+                let level: isize = msg_send![other, level];
+                visible && level == FLOATING_LEVEL
+            })
+        }
+    }
+
     pub fn subrole(window: *mut AnyObject) -> Option<String> {
         if window.is_null() {
             return None;
@@ -172,9 +318,36 @@ mod tests {
     fn little_ardia_floats_and_main_windows_keep_tiling() {
         assert_eq!(
             browser_role(WindowKind::LittleArdia).map(WindowRole::subrole),
-            Some("AXSystemFloatingWindow")
+            Some("AXFloatingWindow")
         );
         assert_eq!(browser_role(WindowKind::Main), None);
         assert_eq!(browser_role(WindowKind::Incognito), None);
+    }
+
+    #[test]
+    fn floating_windows_answer_a_subrole_aerospace_tracks() {
+        assert_eq!(
+            utility_role(UtilityWindowKind::PluginInspector).subrole(),
+            "AXFloatingWindow"
+        );
+        assert_ne!(WindowRole::Floating.subrole(), "AXSystemFloatingWindow");
+    }
+
+    #[test]
+    fn little_ardia_stays_above_other_apps_and_browser_windows_stay_normal() {
+        assert_eq!(
+            browser_layer(WindowKind::LittleArdia),
+            WindowLayer::AboveOtherApps
+        );
+        assert_eq!(browser_layer(WindowKind::LittleArdia).level(), 3);
+        assert_eq!(browser_layer(WindowKind::Main), WindowLayer::Normal);
+        assert_eq!(browser_layer(WindowKind::Incognito), WindowLayer::Normal);
+        assert_eq!(WindowLayer::Normal.level(), 0);
+    }
+
+    #[test]
+    fn utility_windows_open_above_a_floating_window_and_normal_otherwise() {
+        assert_eq!(utility_layer(true), WindowLayer::AboveOtherApps);
+        assert_eq!(utility_layer(false), WindowLayer::Normal);
     }
 }
