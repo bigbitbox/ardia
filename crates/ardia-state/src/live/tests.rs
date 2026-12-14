@@ -195,8 +195,7 @@ fn rows_page_sections_and_stacks() {
     assert!(matches!(&rows[9], FolderRow::Header { title, .. } if title == "Review Requests"));
     s.apply_local(
         &LiveCommand::ShowAllIn {
-            folder: f,
-            section: "authored".into(),
+            key: show_all_key(&f, "authored"),
             window: "w-1".into(),
         },
         0,

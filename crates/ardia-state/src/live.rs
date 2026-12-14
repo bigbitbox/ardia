@@ -679,9 +679,8 @@ pub fn folder_rows(
                 items: in_stack,
             });
         }
-        let all = show_all
-            .get(&show_all_key(&folder.id, section))
-            .is_some_and(|windows| windows.contains(window));
+        let windows = show_all.get(&show_all_key(&folder.id, section));
+        let all = windows.is_some_and(|windows| windows.contains(window));
         let total = entries.len();
         if all {
             rows.extend(entries);
@@ -834,11 +833,9 @@ impl LiveState {
         self.expanded_stacks.retain(|s, _| !stacks.contains(s));
     }
 
-    pub fn show_all_in(&mut self, folder: &str, section: &str, window: &str) {
-        self.show_all
-            .entry(show_all_key(folder, section))
-            .or_default()
-            .insert(window.to_owned());
+    pub fn show_all_in(&mut self, key: String, window: &str) {
+        let windows = self.show_all.entry(key).or_default();
+        windows.insert(window.to_owned());
     }
 
     pub fn toggle_stack(&mut self, stack: &str) {
@@ -1535,8 +1532,7 @@ pub enum LiveCommand {
         show: bool,
     },
     ShowAllIn {
-        folder: String,
-        section: String,
+        key: String,
         window: crate::WindowId,
     },
     ToggleStack {
@@ -1669,11 +1665,7 @@ impl LiveState {
             } => self.set_repo_hidden(&folder, &repo, hidden),
             LiveCommand::ShowAllRepos { folder } => self.show_all_repos(&folder),
             LiveCommand::SetShowNewRepos { folder, show } => self.set_show_new_repos(&folder, show),
-            LiveCommand::ShowAllIn {
-                folder,
-                section,
-                window,
-            } => self.show_all_in(&folder, &section, window.as_str()),
+            LiveCommand::ShowAllIn { key, window } => self.show_all_in(key, window.as_str()),
             LiveCommand::ToggleStack { stack } => self.toggle_stack(&stack),
             LiveCommand::Arrange { placed } => {
                 self.arrange_folders(&placed);

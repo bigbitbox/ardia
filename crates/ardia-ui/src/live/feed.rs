@@ -237,8 +237,7 @@ pub fn command(
             manual: true,
         }),
         LiveCommand::ShowAll { folder, section } => Msg::Live(StateCommand::ShowAllIn {
-            folder,
-            section: section.key().to_owned(),
+            key: ardia_state::live::show_all_key(&folder, section.key()),
             window: window.clone(),
         }),
         LiveCommand::ToggleStack { stack } => Msg::Live(StateCommand::ToggleStack { stack }),
