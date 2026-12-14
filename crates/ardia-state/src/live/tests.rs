@@ -228,7 +228,7 @@ fn rows_page_sections_and_stacks() {
     let mut upper = pr("top-t", "r/r", "b2", "b1", 2);
     upper.section = Some(PullRequestSection::Team);
     let cross = with_stacks(vec![base, upper]);
-    let cross_rows = folder_rows(&folder, &cross, &BTreeMap::new(), PAGE_SIZE);
+    let cross_rows = folder_rows(&folder, &cross, "w-1", &BTreeMap::new(), PAGE_SIZE);
     assert_eq!(cross_rows.len(), 2);
     assert!(matches!(
         &cross_rows[0],
@@ -241,7 +241,7 @@ fn rows_page_sections_and_stacks() {
     ));
     let mut ungrouped = folder;
     ungrouped.group_stacks = false;
-    let split_rows = folder_rows(&ungrouped, &cross, &BTreeMap::new(), PAGE_SIZE);
+    let split_rows = folder_rows(&ungrouped, &cross, "w-1", &BTreeMap::new(), PAGE_SIZE);
     let keys: Vec<&str> = split_rows
         .iter()
         .map(|row| match row {
