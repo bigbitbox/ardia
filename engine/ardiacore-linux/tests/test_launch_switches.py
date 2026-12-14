@@ -334,6 +334,12 @@ int main(int argc, char** argv) {
            "V8ConcurrentSparkplug,V8ConcurrentSparkplugHighPriorityThreads,"
            "V8ConcurrentMaglevHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads");
     assert(command->SwitchCount("enable-features") == 1);
+  } else if (scenario == "qualified-features") {
+    assert(command->GetSwitchValueASCII("enable-features") ==
+           "V8ConcurrentSparkplug.A:V8ConcurrentSparkplugMaxThreads/2,"
+           "*V8ConcurrentMaglevHighPriorityThreads,"
+           "V8ConcurrentSparkplugHighPriorityThreads,V8ConcurrentMarkingHighPriorityThreads");
+    assert(command->SwitchCount("enable-features") == 1);
   } else if (scenario == "user-features") {
     assert(command->GetSwitchValueASCII("disable-features") ==
            "HardwareMediaKeyHandling,DevToolsAcceptDebuggingConnections");
@@ -583,6 +589,10 @@ class LaunchSwitchTests(unittest.TestCase):
 
     def test_chrome_inspect_approval_mode_never_replaces_the_control_server(self):
         self.run_case('approval', 'disable-features=DevToolsAcceptDebuggingConnections:x')
+
+    def test_grouped_and_use_default_features_keep_their_single_override(self):
+        self.run_case('qualified-features', 'enable-features=V8ConcurrentSparkplug.A:V8ConcurrentSparkplugMaxThreads/2,'
+                      '*V8ConcurrentMaglevHighPriorityThreads')
 
     def test_a_user_disabled_feature_survives_ardias_feature_switches_in_one_switch_each(self):
         self.run_case('user-features', 'disable-features=HardwareMediaKeyHandling', 'enable-features=Example,V8ConcurrentSparkplug<Trial',

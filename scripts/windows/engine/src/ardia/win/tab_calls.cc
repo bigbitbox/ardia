@@ -236,8 +236,8 @@ void MediaCommand(content::WebContents* contents,
   ThawHiddenPage(contents);
   const std::string action = Text(args, "action");
   const std::optional<double> seconds = args.FindDouble("seconds");
-  if (action == "rate" &&
-      (!seconds || !ardia::desktop_media::IsValidPlaybackRate(*seconds))) {
+  if (action == "rate") {
+    ardia::desktop::RunDesktopMediaCommand(contents, action, seconds);
     std::move(reply).Run(Ok());
     return;
   }

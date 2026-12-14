@@ -1332,6 +1332,119 @@ class TabRevealTests(unittest.TestCase):
 
 
 
+MEDIA_ROUTING_PROGRAM = r"""
+#include <cassert>
+#include <optional>
+#include <string>
+#include <vector>
+#include "ardia/desktop/ac_desktop_media_policy.h"
+
+namespace base {
+struct DictValue {
+  std::string action;
+  std::optional<double> seconds;
+  void Set(std::string_view, std::string_view value) { action = value; }
+  void Set(std::string_view, double value) { seconds = value; }
+  std::optional<double> FindDouble(std::string_view) const { return seconds; }
+};
+std::optional<std::string> WriteJson(const DictValue& args) { return args.action; }
+std::u16string UTF8ToUTF16(const std::string& text) { return {text.begin(), text.end()}; }
+int NullCallback() { return 0; }
+}
+
+constexpr int ISOLATED_WORLD_ID_CHROME_INTERNAL = 1;
+struct GURL {
+  bool web = true;
+  bool srcdoc = false;
+  bool IsAboutBlank() const { return false; }
+  bool IsAboutSrcdoc() const { return srcdoc; }
+  bool SchemeIsHTTPOrHTTPS() const { return web; }
+  bool SchemeIsFile() const { return false; }
+};
+
+namespace content {
+struct RenderFrameHost {
+  int calls = 0;
+  GURL url;
+  RenderFrameHost* child = nullptr;
+  RenderFrameHost* parent = nullptr;
+  RenderFrameHost* GetParent() { return parent; }
+  bool active = true;
+  bool IsPrimary() const { return true; }
+  bool IsRenderFrameLive() const { return true; }
+  bool IsActive() const { return active; }
+  RenderFrameHost& GetPage() { return *this; }
+  const GURL& GetLastCommittedURL() const { return url; }
+  void ExecuteJavaScriptInIsolatedWorld(std::u16string, int, int) { ++calls; }
+  void ForEachRenderFrameHost(auto run) {
+    run(this);
+    if (child) run(child);
+  }
+};
+struct WebContents;
+struct MediaSession {
+  RenderFrameHost* routed = nullptr;
+  static MediaSession* GetIfExists(WebContents* tab);
+  RenderFrameHost* GetRoutedFrame() { return routed; }
+};
+struct WebContents {
+  RenderFrameHost main;
+  MediaSession* session = nullptr;
+  RenderFrameHost* GetPrimaryMainFrame() { return &main; }
+};
+MediaSession* MediaSession::GetIfExists(WebContents* tab) { return tab->session; }
+}
+
+namespace ardia::desktop {
+@DESKTOP@
+}
+
+namespace ardia_win {
+struct Reply { void Run(int) {} };
+int Ok() { return 0; }
+void ThawHiddenPage(content::WebContents*) {}
+std::string Text(const base::DictValue& data, std::string_view) { return data.action; }
+void RunMediaCommand(content::WebContents* tab, std::string) { ++tab->main.calls; }
+@WINDOWS@
+}
+
+int main(int argc, char** argv) {
+  assert(argc == 2);
+  content::WebContents tab;
+  content::RenderFrameHost child;
+  tab.main.child = &child;
+  content::MediaSession session{&child};
+  tab.session = &session;
+  if (std::string_view(argv[1]) == "windows") {
+    ardia_win::MediaCommand(&tab, {"rate", 1.5}, {});
+    assert(child.calls == 1 && tab.main.calls == 0);
+    ardia_win::MediaCommand(&tab, {"rate", 17}, {});
+    assert(child.calls == 1 && tab.main.calls == 0);
+    ardia_win::MediaCommand(&tab, {"play", 0}, {});
+    assert(tab.main.calls == 1);
+  } else {
+    using ardia::desktop::RunDesktopMediaCommand;
+    RunDesktopMediaCommand(&tab, "seekBy", 15);
+    assert(child.calls == 1 && tab.main.calls == 0);
+    child.active = false;
+    RunDesktopMediaCommand(&tab, "rate", 2);
+    assert(child.calls == 1 && tab.main.calls == 0);
+    child.active = true;
+    child.url = {false, true};
+    child.parent = &tab.main;
+    RunDesktopMediaCommand(&tab, "rate", 2);
+    assert(tab.main.calls == 1 && child.calls == 1);
+    tab.session = nullptr;
+    RunDesktopMediaCommand(&tab, "toggle", 0);
+    assert(tab.main.calls == 2 && child.calls == 1);
+    tab.main.url.web = false;
+    RunDesktopMediaCommand(&tab, "rate", 2);
+    assert(tab.main.calls == 2);
+  }
+}
+"""
+
+
 MEDIA_POLICY_PROGRAM = r"""
 #include <cassert>
 #include <limits>
@@ -1362,6 +1475,24 @@ int main() {
 
 @unittest.skipUnless(shutil.which(os.environ.get('CXX', 'c++')), 'no C++ compiler')
 class MediaPolicyTests(unittest.TestCase):
+    def test_media_commands_run_once_in_the_routed_frame(self):
+        def function(path, name):
+            source = path.read_text()
+            start = source.index(f'void {name}(')
+            return source[start:source.index('\n}', start) + 2]
+
+        program = MEDIA_ROUTING_PROGRAM.replace('@DESKTOP@', function(DESKTOP / 'ac_desktop_tab_calls.cc', 'RunDesktopMediaCommand'))
+        program = program.replace('@WINDOWS@', function(WIN / 'tab_calls.cc', 'MediaCommand'))
+        with tempfile.TemporaryDirectory(prefix='ardia-media-routing-') as scratch:
+            unit = pathlib.Path(scratch, 'routing.cc')
+            unit.write_text(program)
+            binary = unit.with_suffix('')
+            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                            '-I', str(SOURCE), str(unit), '-o', str(binary)], check=True, timeout=120)
+            for platform in ('linux', 'windows'):
+                with self.subTest(platform=platform):
+                    subprocess.run([str(binary), platform], check=True, timeout=60)
+
     def test_playback_rate_bounds_and_script_builder(self):
         compiler = os.environ.get('CXX', 'c++')
         with tempfile.TemporaryDirectory(prefix='ardia-desktop-media-') as scratch:

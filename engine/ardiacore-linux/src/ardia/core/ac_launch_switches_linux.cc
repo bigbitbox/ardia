@@ -309,14 +309,13 @@ void CaptureLinuxLaunchArgs() {
 }
 
 std::string_view FeatureName(std::string_view list, std::string_view entry) {
-  const std::string_view delimiters = list == kEnableFeaturesSwitch
-                                          ? ":<"
-                                          : (list == kDisableFeaturesSwitch ? "<" : "");
-  if (delimiters.empty()) {
-    return entry;
+  if (list == kEnableFeaturesSwitch) {
+    if (entry.starts_with('*')) {
+      entry.remove_prefix(1);
+    }
+    return entry.substr(0, entry.find_first_of(":<."));
   }
-  const size_t cut = entry.find_first_of(delimiters);
-  return cut == std::string_view::npos ? entry : entry.substr(0, cut);
+  return list == kDisableFeaturesSwitch ? entry.substr(0, entry.find('<')) : entry;
 }
 
 void MergeLinuxFeatures(base::CommandLine* command_line,
