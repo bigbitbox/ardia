@@ -2919,7 +2919,7 @@ mod tests {
                                 }),
                             text => source.external_drag_payload(move |_: &(), _, _| {
                                 resolved.set(resolved.get() + 1);
-                                Some(text.clone())
+                                ready.get().then(|| text.clone())
                             }),
                         }),
                 )
@@ -3213,5 +3213,113 @@ mod tests {
                 assert!(!still_dragging_inside(cx, window));
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_file_ready_after_the_button_was_released_in_another_app_ends_the_drag(
+        cx: &mut TestAppContext,
+    ) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let (window, platform_window, _) = drag_toward_native_view(
+            cx,
+            crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path, false)])),
+        );
+        let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+        ready.set(false);
+        platform_window.simulate_active_status_change(false);
+        assert!(still_dragging_inside(cx, window));
+        platform_window.set_primary_mouse_button_held(false);
+        ready.set(true);
+        window
+            .update(cx, |_, window, cx| window.offer_active_drag_to_platform(cx))
+            .unwrap();
+        assert!(
+            platform_window.external_drag_files().is_empty(),
+            "a released button starts no platform drag"
+        );
+        assert!(
+            !still_dragging_inside(cx, window),
+            "the drop happened in another app, so nothing is left dragging"
+        );
+    }
+
+    #[gpui::test]
+    fn a_handoff_the_platform_declines_after_the_app_is_left_ends_the_drag(
+        cx: &mut TestAppContext,
+    ) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let (window, platform_window, _) = drag_toward_native_view(
+            cx,
+            crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path, false)])),
+        );
+        platform_window.set_start_external_drag_result(false);
+        platform_window.simulate_active_status_change(false);
+        assert!(
+            !still_dragging_inside(cx, window),
+            "the window no longer sees the release, so a declined drag cannot wait for it"
+        );
+    }
+
+    #[gpui::test]
+    fn leaving_another_window_leaves_this_windows_drag_alone(cx: &mut TestAppContext) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        for ready_when_left in [true, false] {
+            let (window, platform_window, resolved) = drag_toward_native_view(
+                cx,
+                crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(
+                    path.clone(),
+                    false,
+                )])),
+            );
+            let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+            ready.set(ready_when_left);
+            let other = cx.add_window(|window, cx| DragOverNativeView {
+                native_view: new_native_view(window, cx),
+                payload: crate::ExternalDragPayload::Text("other".into()),
+                resolved: Rc::new(Cell::new(0)),
+                ready: Rc::new(Cell::new(true)),
+                ghost_occludes: Rc::new(Cell::new(false)),
+            });
+            let other_platform_window = cx.test_window(other.into());
+            other_platform_window.set_start_external_drag_result(true);
+            cx.run_until_parked();
+            let resolved_before = resolved.get();
+            other_platform_window.simulate_active_status_change(false);
+            assert!(other_platform_window.external_drag_files().is_empty());
+            assert_eq!(
+                resolved.get(),
+                resolved_before,
+                "only the window the drag started in asks for its files"
+            );
+            assert!(still_dragging_inside(cx, window));
+            ready.set(true);
+            platform_window.simulate_active_status_change(false);
+            assert_eq!(
+                platform_window.external_drag_files(),
+                vec![(path.clone(), false)],
+                "the drag's own window still hands it off"
+            );
+            assert!(!still_dragging_inside(cx, window));
+        }
+    }
+
+    #[gpui::test]
+    fn text_declined_as_the_app_is_left_is_not_asked_for_again(cx: &mut TestAppContext) {
+        let (window, platform_window, resolved) =
+            drag_toward_native_view(cx, crate::ExternalDragPayload::Text("hello".into()));
+        let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+        ready.set(false);
+        platform_window.simulate_active_status_change(false);
+        let resolved_once = resolved.get();
+        assert_eq!(resolved_once, 1);
+        for position in [point(px(-10.), px(-10.)), point(px(-40.), px(-20.))] {
+            drag_to(cx, window, position);
+        }
+        assert_eq!(
+            resolved.get(),
+            resolved_once,
+            "a declined text drag is asked once per gesture"
+        );
+        assert!(platform_window.external_drag_texts().is_empty());
     }
 }

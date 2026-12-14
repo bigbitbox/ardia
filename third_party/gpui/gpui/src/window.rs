@@ -10044,6 +10044,7 @@ impl Window {
                             cursor_style: None,
                             external_payload_source: None,
                             external_payload_over_native_views: false,
+                            source_window: None,
                         });
                     }
                     PlatformInput::MouseMove(MouseMoveEvent {
@@ -10203,11 +10204,10 @@ impl Window {
         if active {
             return;
         }
-        let Some(drag) = cx
-            .active_drag
-            .as_ref()
-            .filter(|drag| drag.external_payload_source.is_some())
-        else {
+        let source_window = self.handle.window_id();
+        let Some(drag) = cx.active_drag.as_ref().filter(|drag| {
+            drag.external_payload_source.is_some() && drag.source_window == Some(source_window)
+        }) else {
             return;
         };
         self.drag_outlived_activation = Some(drag.view.entity_id());
@@ -10227,6 +10227,11 @@ impl Window {
         if !self.platform_window.can_start_external_drag() {
             return;
         }
+        if leaves_anywhere && !self.platform_window.primary_mouse_button_held() {
+            self.drag_outlived_activation = None;
+            cx.stop_active_drag(self);
+            return;
+        }
         if !leaves_anywhere
             && Bounds::new(Point::default(), self.viewport_size).contains(&position)
             && !(leaves_over_native_views && self.hit_test_native_view(position).is_some())
@@ -10241,16 +10246,19 @@ impl Window {
             return;
         };
         let Some(payload) = payload_source(self, cx) else {
-            if (leaves_over_native_views || leaves_anywhere)
-                && let Some(drag) = cx.active_drag.as_mut()
-            {
+            if leaves_over_native_views && let Some(drag) = cx.active_drag.as_mut() {
                 drag.external_payload_source = Some(payload_source);
             }
             return;
         };
-        if self.platform_window.start_external_drag(&payload)
-            && cx.hand_active_drag_to_platform(self.handle.window_id())
-        {
+        if !self.platform_window.start_external_drag(&payload) {
+            if leaves_anywhere {
+                self.drag_outlived_activation = None;
+                cx.stop_active_drag(self);
+            }
+            return;
+        }
+        if cx.hand_active_drag_to_platform(self.handle.window_id()) {
             self.refresh();
         }
     }
