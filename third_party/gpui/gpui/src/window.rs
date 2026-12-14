@@ -10200,11 +10200,19 @@ impl Window {
     }
 
     fn hand_drag_to_platform_on_activation_change(&mut self, active: bool, cx: &mut App) {
-        self.drag_outlived_activation = None;
+        let source_window = self.handle.window_id();
         if active {
+            let owns_active_drag = cx
+                .active_drag
+                .as_ref()
+                .is_some_and(|drag| drag.source_window == Some(source_window));
+            if owns_active_drag && !self.platform_window.primary_mouse_button_held() {
+                cx.stop_active_drag(self);
+            }
+            self.drag_outlived_activation = None;
             return;
         }
-        let source_window = self.handle.window_id();
+        self.drag_outlived_activation = None;
         let Some(drag) = cx.active_drag.as_ref().filter(|drag| {
             drag.external_payload_source.is_some() && drag.source_window == Some(source_window)
         }) else {
@@ -10248,6 +10256,9 @@ impl Window {
         let Some(payload) = payload_source(self, cx) else {
             if leaves_over_native_views && let Some(drag) = cx.active_drag.as_mut() {
                 drag.external_payload_source = Some(payload_source);
+            } else if leaves_anywhere {
+                self.drag_outlived_activation = None;
+                cx.stop_active_drag(self);
             }
             return;
         };

@@ -3322,4 +3322,95 @@ mod tests {
         );
         assert!(platform_window.external_drag_texts().is_empty());
     }
+
+    #[gpui::test]
+    fn coming_back_after_releasing_in_another_app_ends_the_drag_before_its_files_are_ready(
+        cx: &mut TestAppContext,
+    ) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let (window, platform_window, _) = drag_toward_native_view(
+            cx,
+            crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path, false)])),
+        );
+        let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+        ready.set(false);
+        platform_window.simulate_active_status_change(false);
+        assert!(still_dragging_inside(cx, window));
+        platform_window.set_primary_mouse_button_held(false);
+        platform_window.simulate_active_status_change(true);
+        assert!(
+            !still_dragging_inside(cx, window),
+            "the release happened elsewhere, so returning ends the drag at once"
+        );
+        ready.set(true);
+        window
+            .update(cx, |_, window, cx| window.offer_active_drag_to_platform(cx))
+            .unwrap();
+        assert!(
+            platform_window.external_drag_files().is_empty(),
+            "files checked after the return start no platform drag"
+        );
+        assert!(!still_dragging_inside(cx, window));
+    }
+
+    #[gpui::test]
+    fn text_declined_as_the_app_is_left_ends_the_drag_for_the_next_gesture(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::{InputEvent as _, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+        let (window, platform_window, resolved) =
+            drag_toward_native_view(cx, crate::ExternalDragPayload::Text("hello".into()));
+        let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+        ready.set(false);
+        platform_window.simulate_active_status_change(false);
+        assert_eq!(resolved.get(), 1);
+        assert!(
+            !still_dragging_inside(cx, window),
+            "with nothing to hand the platform, the drag cannot outlive the window"
+        );
+        platform_window.simulate_active_status_change(true);
+        ready.set(true);
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseUpEvent {
+                        position: point(px(10.), px(10.)),
+                        button: MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count: 1,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseDownEvent {
+                        position: point(px(10.), px(10.)),
+                        button: MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(70.), px(30.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                assert!(cx.has_active_drag(), "the next gesture starts its own drag");
+            })
+            .unwrap();
+        platform_window.simulate_active_status_change(false);
+        assert_eq!(resolved.get(), 2, "the next gesture asks for its text afresh");
+        assert_eq!(
+            platform_window.external_drag_texts(),
+            vec!["hello".to_owned()]
+        );
+        assert!(!still_dragging_inside(cx, window));
+    }
 }
