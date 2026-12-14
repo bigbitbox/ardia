@@ -217,19 +217,20 @@ impl AppCoordinator {
             batch,
             Some(Box::new(
                 move |me: &AppCoordinator, opened: &crate::links::BatchOpened| {
-                    me.open_planned_link(url, plan, batch.index, return_to, opened)
+                    me.open_planned_link(url, plan, batch.index, return_to, opened, false)
                 },
             )),
         );
     }
 
-    fn open_planned_link(
+    pub(crate) fn open_planned_link(
         &self,
         url: String,
         plan: LinkPlan,
         batch_index: usize,
         return_to: Option<crate::little_handoff::LinkReturn>,
         opened: &crate::links::BatchOpened,
+        skip_capture: bool,
     ) {
         let state = self.store.snapshot();
         let private_window = match &plan {
@@ -242,21 +243,13 @@ impl AppCoordinator {
             log::info!("dropped a link for a private window whose profile is gone");
             return;
         };
-        let profile = plan.profile().clone();
-        if !matches!(
-            plan,
-            LinkPlan::NewWindow {
-                kind: WindowKind::LittleArdia,
-                ..
-            }
-        ) && !plan.is_incognito()
-            && state.settings.open_links_in_apps
-            && let Some(app) = self.installed_app_for_profile(&profile, &url)
-            && self.open_link_in_installed_app(&url, &app, &profile)
+        let opened = opened.clone();
+        if !skip_capture
+            && self.capture_external_link(&url, &plan, batch_index, &return_to, &opened)
         {
-            ardia_telemetry::counts::count("external_links_opened_in_apps");
             return;
         }
+        let state = self.store.snapshot();
         match plan {
             LinkPlan::NewTab {
                 window,

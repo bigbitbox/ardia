@@ -139,12 +139,13 @@ struct LinkSpace {
     container: Option<ardia_state::ContainerId>,
 }
 
+#[derive(Clone)]
 pub(crate) struct PendingLink {
     pub(crate) window: WindowId,
     pub(crate) opener: TabId,
-    opener_engine: Option<EngineTabId>,
-    profile: Option<ProfileId>,
-    container: Option<ardia_state::ContainerId>,
+    pub(crate) opener_engine: Option<EngineTabId>,
+    pub(crate) profile: Option<ProfileId>,
+    pub(crate) container: Option<ardia_state::ContainerId>,
     pub(crate) disposition: String,
 }
 
@@ -2402,22 +2403,13 @@ impl AppCoordinator {
     }
 
     fn gate_link_tab(&self, tab: EngineTabId, pending: PendingLink, info: TabInfo) {
-        if !crate::control_decide::is_gated_url(&info.url)
-            && self.opens_link_in_installed_app(&pending, &info)
-        {
-            self.bridge.lock().closing_tabs.insert(tab);
-            if let Some(engine) = self.engine() {
-                let _ = engine.close_now(tab);
-            }
-            return;
-        }
         if !crate::control_decide::is_gated_url(&info.url) {
-            return self.list_link_tab(tab, pending, info, None);
+            return self.list_link_tab(tab, pending, info, None, false);
         }
         if self.routes_link_in_place(tab, &pending, &info.url) {
             ardia_telemetry::counts::count("link_tabs_in_place_ungated");
             return crate::control_decide::passing_gate(|| {
-                self.list_link_tab(tab, pending, info, None)
+                self.list_link_tab(tab, pending, info, None, false)
             });
         }
         let page_profile = pending.profile.clone().or_else(|| {
@@ -2436,7 +2428,7 @@ impl AppCoordinator {
         let consent = crate::counted::token();
         self.decide_opening_then(ask, move |me, verdict| {
             ardia_telemetry::counts::counting_under(consent, || {
-                me.list_link_tab(tab, pending, info, verdict)
+                me.list_link_tab(tab, pending, info, verdict, false)
             });
         });
     }
@@ -2693,27 +2685,26 @@ impl AppCoordinator {
         }
     }
 
-    fn list_link_tab(
+    pub(crate) fn list_link_tab(
         &self,
         tab: EngineTabId,
         pending: PendingLink,
         mut info: TabInfo,
         verdict: Option<crate::control_decide::Opening>,
+        skip_capture: bool,
     ) {
         let state = self.store.snapshot();
         let opener_is_current = pending.current_opener(&state).is_some();
         let opener_is_showing = pending.opener_is_showing(&state);
         let PendingLink {
-            window,
-            opener,
-            profile,
-            container,
-            disposition,
+            ref window,
+            ref opener,
+            ref disposition,
             ..
         } = pending;
         let placement_opener =
-            opener_is_current && (opener_is_showing || opened_behind(&disposition));
-        let (window, opener) = (&window, placement_opener.then_some(opener));
+            opener_is_current && (opener_is_showing || opened_behind(disposition));
+        let (window, opener) = (&window, placement_opener.then(|| opener.clone()));
         let gone = state.window(window.as_str()).is_none()
             || self.state_tab(tab).is_some()
             || self.bridge.lock().closing_tabs.contains(&tab)
@@ -2723,7 +2714,8 @@ impl AppCoordinator {
         if gone {
             return;
         }
-        let profile_gone = profile
+        let profile_gone = pending
+            .profile
             .as_ref()
             .is_some_and(|p| !state.profiles.contains_key(p));
         let disposition = if opener_is_showing {
@@ -2749,6 +2741,9 @@ impl AppCoordinator {
         };
         let original = std::mem::take(&mut info.url);
         info.url = rewrite.clone().unwrap_or_else(|| original.clone());
+        if !skip_capture && self.capture_link_in_installed_app(tab, &pending, &info) {
+            return;
+        }
         if opener_is_showing
             && self.route_page_link(
                 tab,
@@ -2769,12 +2764,15 @@ impl AppCoordinator {
             }
             return;
         }
-        if !opener_is_current && profile.is_some() {
+        if !opener_is_current && pending.profile.is_some() {
             ardia_telemetry::counts::count("page_tabs_kept_in_their_space");
         }
         let Some(created) = self.list_engine_tab(
             window,
-            LinkSpace { profile, container },
+            LinkSpace {
+                profile: pending.profile,
+                container: pending.container,
+            },
             opener,
             disposition,
             Some(original.clone()),

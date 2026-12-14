@@ -108,42 +108,94 @@ impl AppCoordinator {
         installed_app_matching(&folder, url, Instant::now())
     }
 
-    pub(crate) fn opens_link_in_installed_app(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn capture_external_link(
         &self,
+        url: &str,
+        plan: &crate::links::LinkPlan,
+        batch_index: usize,
+        return_to: &Option<crate::little_handoff::LinkReturn>,
+        opened: &crate::links::BatchOpened,
+    ) -> bool {
+        let state = self.store.snapshot();
+        let profile = plan.profile().clone();
+        if plan.is_incognito() || !state.settings.open_links_in_apps {
+            return false;
+        }
+        let Some(app) = self.installed_app_for_profile(&profile, url) else {
+            return false;
+        };
+        let fallback = {
+            let (url, plan) = (url.to_owned(), plan.clone());
+            let (return_to, opened) = (return_to.clone(), opened.clone());
+            move |me: &AppCoordinator| {
+                me.open_planned_link(url, plan, batch_index, return_to, &opened, true)
+            }
+        };
+        self.open_link_in_installed_app(
+            url,
+            &app,
+            &profile,
+            "external_links_opened_in_apps",
+            |_| {},
+            fallback,
+        )
+    }
+
+    pub(crate) fn capture_link_in_installed_app(
+        &self,
+        tab: ardia_engine::EngineTabId,
         pending: &crate::events_pump::PendingLink,
         info: &ardia_engine::TabInfo,
     ) -> bool {
+        let state = self.store.snapshot();
         if !matches!(pending.disposition.as_str(), "foreground_tab" | "window") {
             return false;
         }
-        let state = self.store.snapshot();
+        let Some(listed) = state.tab(pending.opener.as_str()) else {
+            return false;
+        };
         if state
             .window(pending.window.as_str())
             .is_none_or(|window| window.kind != ardia_state::windows::WindowKind::Main)
         {
             return false;
         }
-        let Some(listed) = state.tab(pending.opener.as_str()) else {
+        let Some(profile) = captured_profile(pending, &listed.profile_id) else {
             return false;
         };
-        let profile = listed.profile_id.clone();
         let webkit = self.runs_in_webkit(&pending.opener);
         let app = self.installed_app_for_profile(&profile, &info.url);
-        let Some(app) = app.filter(|app| {
-            captures_link_for_app(
-                state.settings.open_links_in_apps,
-                profile.is_incognito(),
-                webkit,
-                Some(app),
-            )
-        }) else {
+        if !captures_link_for_app(
+            state.settings.open_links_in_apps,
+            profile.is_incognito(),
+            false,
+            webkit,
+            app.as_ref(),
+        ) {
+            return false;
+        }
+        let Some(app) = app else {
             return false;
         };
-        if self.open_link_in_installed_app(&info.url, &app, &profile) {
-            ardia_telemetry::counts::count("links_opened_in_apps");
-            return true;
-        }
-        false
+        let fallback = {
+            let (pending, info) = (pending.clone(), info.clone());
+            move |me: &AppCoordinator| me.list_link_tab(tab, pending, info, None, true)
+        };
+        let succeeded = move |me: &AppCoordinator| {
+            me.bridge.lock().closing_tabs.insert(tab);
+            if let Some(engine) = me.engine() {
+                let _ = engine.close_now(tab);
+            }
+        };
+        self.open_link_in_installed_app(
+            &info.url,
+            &app,
+            &profile,
+            "links_opened_in_apps",
+            succeeded,
+            fallback,
+        )
     }
 
     pub(crate) fn open_link_in_installed_app(
@@ -151,6 +203,9 @@ impl AppCoordinator {
         url: &str,
         app: &InstalledApp,
         profile: &ardia_state::ProfileId,
+        counted_as: &'static str,
+        succeeded: impl FnOnce(&AppCoordinator) + Send + 'static,
+        fallback: impl FnOnce(&AppCoordinator) + Send + 'static,
     ) -> bool {
         let Some(app_id) = app.app_id.clone() else {
             return false;
@@ -162,15 +217,24 @@ impl AppCoordinator {
             return false;
         };
         let url = url.to_owned();
+        let me = self.weak();
         self.spawn(async move {
             match ardia_engine::Services::new(engine.as_ref(), &dir)
                 .web_apps()
                 .launch(&app_id, &url)
                 .await
             {
-                Ok(_) => {}
+                Ok(_) => {
+                    ardia_telemetry::counts::count(counted_as);
+                    if let Some(me) = me.upgrade() {
+                        succeeded(&me);
+                    }
+                }
                 Err(problem) => {
-                    log::debug!("{url} didn't open in an installed app: {problem}")
+                    log::debug!("{url} didn't open in an installed app: {problem}");
+                    if let Some(me) = me.upgrade() {
+                        fallback(&me);
+                    }
                 }
             }
         });
@@ -217,10 +281,22 @@ pub(crate) fn installed_app_matching(
 pub(crate) fn captures_link_for_app(
     setting_on: bool,
     is_incognito: bool,
+    opener_moved_profile: bool,
     webkit: bool,
     app: Option<&InstalledApp>,
 ) -> bool {
-    setting_on && !is_incognito && !webkit && app.is_some()
+    setting_on && !is_incognito && !opener_moved_profile && !webkit && app.is_some()
+}
+
+pub(crate) fn captured_profile(
+    pending: &crate::events_pump::PendingLink,
+    opener_profile: &ardia_state::ProfileId,
+) -> Option<ardia_state::ProfileId> {
+    match pending.profile.as_ref() {
+        Some(profile) if profile == opener_profile => Some(profile.clone()),
+        Some(_) => None,
+        None => Some(opener_profile.clone()),
+    }
 }
 
 fn refresh_shims(cache: &mut ShimsCache, dir: &Path, same_dirs: bool) {
@@ -883,10 +959,136 @@ mod tests {
             app_id: Some("ytapp".into()),
             profile_folder: Some("Default".into()),
         };
-        assert!(captures_link_for_app(true, false, false, Some(&app)));
-        assert!(!captures_link_for_app(false, false, false, Some(&app)));
-        assert!(!captures_link_for_app(true, true, false, Some(&app)));
-        assert!(!captures_link_for_app(true, false, true, Some(&app)));
-        assert!(!captures_link_for_app(true, false, false, None));
+        assert!(captures_link_for_app(true, false, false, false, Some(&app)));
+        assert!(!captures_link_for_app(
+            false,
+            false,
+            false,
+            false,
+            Some(&app)
+        ));
+        assert!(!captures_link_for_app(true, true, false, false, Some(&app)));
+        assert!(!captures_link_for_app(true, false, true, false, Some(&app)));
+        assert!(!captures_link_for_app(true, false, false, true, Some(&app)));
+        assert!(!captures_link_for_app(true, false, false, false, None));
+    }
+
+    fn pending_link(profile: Option<&str>) -> crate::events_pump::PendingLink {
+        crate::events_pump::PendingLink {
+            window: ardia_state::WindowId::new("w"),
+            opener: ardia_state::TabId::new("t"),
+            opener_engine: None,
+            profile: profile.map(ardia_state::ProfileId::new),
+            container: None,
+            disposition: "foreground_tab".into(),
+        }
+    }
+
+    #[test]
+    fn a_link_is_captured_only_in_the_profile_it_was_created_in() {
+        let created_in = ardia_state::ProfileId::new("work");
+        assert_eq!(
+            captured_profile(&pending_link(Some("work")), &created_in),
+            Some(created_in.clone()),
+            "the child keeps the profile it was created in"
+        );
+        let moved_to = ardia_state::ProfileId::new("personal");
+        assert_eq!(
+            captured_profile(&pending_link(Some("work")), &moved_to),
+            None,
+            "an opener that moved to another profile never captures"
+        );
+        assert_eq!(
+            captured_profile(&pending_link(None), &moved_to),
+            Some(moved_to.clone()),
+            "a child without a recorded profile follows the opener's"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_failed_app_launch_runs_the_fallback_instead_of_losing_the_link() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_ui::mock::fresh_state(),
+            ardia_state::ids::IdGen::with_launch("installed-apps-launch"),
+        ));
+        let mock = std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        mock.set_service_handler("ac_web_apps_launch", |_, _| {
+            Err(ardia_engine::EngineError::failed("the app refused"))
+        });
+        let app = AppCoordinator::new(
+            store,
+            mock,
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        app.start();
+        app.pump();
+        let profile = app.store().snapshot().profile_order[0].clone();
+        let app_entry = InstalledApp {
+            name: "YouTube".into(),
+            path: PathBuf::from("/Applications/YouTube.app"),
+            app_id: Some("ytapp".into()),
+            profile_folder: Some("Default".into()),
+        };
+        let fell_back = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marked = fell_back.clone();
+        let opened = app.open_link_in_installed_app(
+            "https://www.youtube.com/watch?v=1",
+            &app_entry,
+            &profile,
+            "links_opened_in_apps",
+            |_| panic!("a failed launch must not count as opened"),
+            move |_| {
+                marked.store(true, std::sync::atomic::Ordering::SeqCst);
+            },
+        );
+        assert!(opened, "the launch starts");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            app.pump();
+            app.poll_parked();
+            if fell_back.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            fell_back.load(std::sync::atomic::Ordering::SeqCst),
+            "a failed launch must run the fallback"
+        );
+    }
+
+    #[test]
+    fn an_app_without_an_id_never_takes_the_link() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_ui::mock::fresh_state(),
+            ardia_state::ids::IdGen::with_launch("installed-apps-noid"),
+        ));
+        let mock: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(
+            store,
+            mock,
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        app.start();
+        let profile = app.store().snapshot().profile_order[0].clone();
+        let idless = InstalledApp {
+            name: "Notes".into(),
+            path: PathBuf::from("/Applications/Notes.app"),
+            app_id: None,
+            profile_folder: None,
+        };
+        let took = app.open_link_in_installed_app(
+            "https://notes.test/x",
+            &idless,
+            &profile,
+            "links_opened_in_apps",
+            |_| panic!("a launch that never started must not count as opened"),
+            |_| panic!("a launch that never started must not run its fallback"),
+        );
+        assert!(!took, "the caller keeps the normal path");
     }
 }

@@ -26,8 +26,9 @@ impl LinkPlan {
 
     pub fn is_incognito(&self) -> bool {
         match self {
-            LinkPlan::NewTab { profile, .. } | LinkPlan::NewWindow { profile, .. } => {
-                profile.is_incognito()
+            LinkPlan::NewTab { profile, .. } => profile.is_incognito(),
+            LinkPlan::NewWindow { kind, profile } => {
+                kind == &WindowKind::Incognito || profile.is_incognito()
             }
         }
     }
@@ -962,6 +963,31 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn an_incognito_new_window_plan_counts_as_private_even_with_a_regular_profile() {
+        assert!(
+            LinkPlan::NewWindow {
+                kind: WindowKind::Incognito,
+                profile: ProfileId::default_profile(),
+            }
+            .is_incognito()
+        );
+        assert!(
+            !LinkPlan::NewWindow {
+                kind: WindowKind::Main,
+                profile: ProfileId::default_profile(),
+            }
+            .is_incognito()
+        );
+        assert!(
+            !LinkPlan::NewWindow {
+                kind: WindowKind::LittleArdia,
+                profile: ProfileId::default_profile(),
+            }
+            .is_incognito()
+        );
     }
 
     #[test]
