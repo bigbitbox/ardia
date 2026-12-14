@@ -347,6 +347,10 @@ pub fn main() {
             settings::shoot_the_auto_hide_tabs_row_in_settings,
         ),
         (
+            "settings-open-links-in-apps",
+            settings::shoot_the_open_links_in_apps_row_in_settings,
+        ),
+        (
             "settings-save-passwords",
             settings::shoot_the_save_passwords_note_in_settings,
         ),
