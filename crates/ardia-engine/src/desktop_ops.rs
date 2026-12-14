@@ -561,7 +561,11 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     }
 
     pub(super) fn tab_op_command(&self, tab: EngineTabId, command: TabCommand) -> EngineResult<()> {
-        self.now("tab.op", self.tab_target(tab, payload_of(&command)?))
+        let payload = match command {
+            TabCommand::SetZoom { factor } => json!({ "op": "setZoom", "zoom": factor }),
+            command => payload_of(&command)?,
+        };
+        self.now("tab.op", self.tab_target(tab, payload))
             .map(|_| ())
     }
 
@@ -1098,7 +1102,7 @@ mod tests {
             last(&s.host),
             (
                 "tab.op".into(),
-                json!({ "op": "setZoom", "factor": 1.5, "key": key }),
+                json!({ "op": "setZoom", "zoom": 1.5, "key": key }),
                 WINDOW
             )
         );
@@ -1391,6 +1395,69 @@ mod tests {
                 .tab_command(s.tab, TabCommand::SetZoom { factor: 1.5 }),
             Err(EngineError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn zoom_in_out_and_reset_reach_the_desktop_host_in_the_shape_it_reads() {
+        let s = setup(true);
+        let key = key_of(&s);
+        for direction in [1, -1, 0] {
+            s.engine
+                .tab_command(s.tab, TabCommand::ZoomStep { direction })
+                .unwrap();
+            let (verb, args, window) = last(&s.host);
+            assert_eq!((verb.as_str(), window), ("tab.call", WINDOW));
+            assert_eq!(args["method"], json!("zoomStep"));
+            assert_eq!(args["direction"], json!(direction));
+        }
+        s.engine
+            .tab_command(s.tab, TabCommand::SetZoom { factor: 1.25 })
+            .unwrap();
+        assert_eq!(
+            last(&s.host),
+            (
+                "tab.op".into(),
+                json!({ "op": "setZoom", "zoom": 1.25, "key": key }),
+                WINDOW
+            ),
+            "Linux and Windows hosts read an absolute zoom from `zoom`"
+        );
+    }
+
+    #[test]
+    fn every_engine_host_reads_the_zoom_keys_ardia_sends() {
+        let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let read = |path: &str| {
+            std::fs::read_to_string(repo.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+        };
+        let shared = read("engine/ardiacore-desktop/src/ardia/desktop/ac_desktop_tab_calls.cc");
+        let branch = |opening: &str| {
+            let rest = &shared[shared.find(opening).unwrap_or_else(|| panic!("{opening}"))..];
+            rest[..rest.find("return true;").expect("the branch answers")].to_owned()
+        };
+        assert!(branch(r#"op == "setZoom""#).contains(r#"FindDouble("zoom")"#));
+        assert!(branch(r#"method == "zoomStep""#).contains(r#"OptionalIntArg(args, "direction")"#));
+        for host in [
+            "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_host.cc",
+            "scripts/windows/engine/src/ardia/win/tab_calls.cc",
+        ] {
+            let text = read(host);
+            assert!(
+                text.contains("DispatchDesktopTabOp(") && text.contains("DispatchDesktopTabCall("),
+                "{host} answers zoom through the shared desktop layer"
+            );
+        }
+        let mac = read("crates/ardia-engine/src/macos/bridge.mm");
+        assert!(mac.contains(r#"@"setZoom" : TAB_VOID(tab.zoomFactor = Num(a, @"factor"))"#));
+        assert!(mac.contains(r#"@"zoomStep" : TAB_VOID([tab zoomStep:Int(a, @"direction")])"#));
+        assert_eq!(
+            payload_of(&TabCommand::SetZoom { factor: 1.25 }).unwrap(),
+            json!({ "op": "setZoom", "factor": 1.25 })
+        );
+        assert_eq!(
+            payload_of(&TabCommand::ZoomStep { direction: -1 }).unwrap(),
+            json!({ "op": "zoomStep", "direction": -1 })
+        );
     }
 
     #[test]
