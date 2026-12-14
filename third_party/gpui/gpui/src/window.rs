@@ -10206,10 +10206,12 @@ impl Window {
                 .active_drag
                 .as_ref()
                 .is_some_and(|drag| drag.source_window == Some(source_window));
-            if owns_active_drag && !self.platform_window.primary_mouse_button_held() {
+            if !owns_active_drag {
+                self.drag_outlived_activation = None;
+            } else if !self.platform_window.primary_mouse_button_held() {
+                self.drag_outlived_activation = None;
                 cx.stop_active_drag(self);
             }
-            self.drag_outlived_activation = None;
             return;
         }
         self.drag_outlived_activation = None;
@@ -10231,11 +10233,12 @@ impl Window {
             return;
         };
         let leaves_over_native_views = drag.external_payload_over_native_views;
-        let leaves_anywhere = self.drag_outlived_activation == Some(drag.view.entity_id());
+        let outlived_activation = self.drag_outlived_activation == Some(drag.view.entity_id());
+        let leaves_anywhere = outlived_activation && !self.active.get();
         if !self.platform_window.can_start_external_drag() {
             return;
         }
-        if leaves_anywhere && !self.platform_window.primary_mouse_button_held() {
+        if outlived_activation && !self.platform_window.primary_mouse_button_held() {
             self.drag_outlived_activation = None;
             cx.stop_active_drag(self);
             return;

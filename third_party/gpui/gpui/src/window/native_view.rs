@@ -3354,6 +3354,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn releasing_after_coming_back_before_the_files_are_ready_ends_the_drag(
+        cx: &mut TestAppContext,
+    ) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let (window, platform_window, _) = drag_toward_native_view(
+            cx,
+            crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path, false)])),
+        );
+        let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+        ready.set(false);
+        platform_window.simulate_active_status_change(false);
+        assert!(still_dragging_inside(cx, window));
+        platform_window.simulate_active_status_change(true);
+        assert!(
+            still_dragging_inside(cx, window),
+            "the button is still held, so the drag carries on in the window"
+        );
+        platform_window.set_primary_mouse_button_held(false);
+        ready.set(true);
+        window
+            .update(cx, |_, window, cx| window.offer_active_drag_to_platform(cx))
+            .unwrap();
+        assert!(
+            platform_window.external_drag_files().is_empty(),
+            "a release the window never saw starts no platform drag"
+        );
+        assert!(
+            !still_dragging_inside(cx, window),
+            "the button is up, so nothing is left dragging"
+        );
+    }
+
+    #[gpui::test]
     fn text_declined_as_the_app_is_left_ends_the_drag_for_the_next_gesture(
         cx: &mut TestAppContext,
     ) {
@@ -3406,7 +3439,11 @@ mod tests {
             })
             .unwrap();
         platform_window.simulate_active_status_change(false);
-        assert_eq!(resolved.get(), 2, "the next gesture asks for its text afresh");
+        assert_eq!(
+            resolved.get(),
+            2,
+            "the next gesture asks for its text afresh"
+        );
         assert_eq!(
             platform_window.external_drag_texts(),
             vec!["hello".to_owned()]
