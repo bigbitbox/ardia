@@ -243,8 +243,13 @@ impl AppCoordinator {
             return;
         };
         let profile = plan.profile().clone();
-        if !matches!(plan, LinkPlan::NewWindow { kind: WindowKind::LittleArdia, .. })
-            && !plan.is_incognito()
+        if !matches!(
+            plan,
+            LinkPlan::NewWindow {
+                kind: WindowKind::LittleArdia,
+                ..
+            }
+        ) && !plan.is_incognito()
             && state.settings.open_links_in_apps
             && let Some(app) = self.installed_app_for_profile(&profile, &url)
             && self.open_link_in_installed_app(&url, &app, &profile)
