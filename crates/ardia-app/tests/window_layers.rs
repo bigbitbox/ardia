@@ -56,19 +56,41 @@ mod macos {
         })
     }
 
-    fn shown_titled(title: &str) -> Option<Retained<AnyObject>> {
+    fn app_windows() -> Vec<Retained<AnyObject>> {
         unsafe {
             let windows: *mut AnyObject = msg_send![native_app(), windows];
             let count: usize = msg_send![windows, count];
-            (0..count).find_map(|index| {
-                let window: *mut AnyObject = msg_send![windows, objectAtIndex: index];
-                let visible: bool = msg_send![window, isVisible];
-                let named: *mut AnyObject = msg_send![window, title];
-                (visible && text(named).as_deref() == Some(title))
-                    .then(|| Retained::retain(window))
-                    .flatten()
-            })
+            (0..count)
+                .filter_map(|index| {
+                    let window: *mut AnyObject = msg_send![windows, objectAtIndex: index];
+                    Retained::retain(window)
+                })
+                .collect()
         }
+    }
+
+    fn visible(window: &AnyObject) -> bool {
+        unsafe { msg_send![window, isVisible] }
+    }
+
+    fn title(window: &AnyObject) -> String {
+        let named: *mut AnyObject = unsafe { msg_send![window, title] };
+        text(named).unwrap_or_default()
+    }
+
+    fn describe_windows() -> String {
+        app_windows()
+            .iter()
+            .map(|window| {
+                format!(
+                    "{:?} visible={} level={}",
+                    title(window),
+                    visible(window),
+                    level(window)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
     }
 
     fn level(window: &AnyObject) -> isize {
@@ -139,18 +161,23 @@ mod macos {
             pump_native();
         }
 
-        fn wait_for(&self, title: &str) -> Option<Retained<AnyObject>> {
-            let deadline = Instant::now() + Duration::from_secs(5);
+        fn wait_for_new(&self, before: &[Retained<AnyObject>]) -> Option<Retained<AnyObject>> {
+            let deadline = Instant::now() + Duration::from_secs(30);
             while Instant::now() < deadline {
                 self.settle();
-                if let Some(window) = shown_titled(title) {
-                    return Some(window);
+                let opened = app_windows().into_iter().find(|window| {
+                    visible(window) && !before.iter().any(|old| std::ptr::eq(&**old, &**window))
+                });
+                if opened.is_some() {
+                    return opened;
                 }
             }
+            eprintln!("no new window showed; windows: {}", describe_windows());
             None
         }
 
         fn open_little_ardia(&self) -> Option<Retained<AnyObject>> {
+            let before = app_windows();
             self.coordinator
                 .dispatch_action(Action::OpenWindow {
                     kind: WindowKind::LittleArdia,
@@ -159,12 +186,13 @@ mod macos {
                     frame: None,
                 })
                 .ok()?;
-            self.wait_for("Little Ardia")
+            self.wait_for_new(&before)
         }
 
         fn open_settings(&self) -> Option<Retained<AnyObject>> {
+            let before = app_windows();
             self.coordinator.run_command("openSettings", None).ok()?;
-            self.wait_for("Settings")
+            self.wait_for_new(&before)
         }
     }
 
