@@ -1,0 +1,502 @@
+SPDX-License-Identifier: GPL-3.0-only
+Changes code from Helium's helium/core/ublock-dns-uncloaking.patch (GPL-3.0, The Helium Authors), as Helium's
+c6fb553d (#3114) changed it after 0.23.1.
+
+uBlock Origin holds every request to a new host in onBeforeRequest until its own dns.resolve lookup for CNAME
+uncloaking is done. That lookup lives in the extension's own cache entry, so once uBlock let the request go, the
+page looked the same host up again. dns.resolve now takes the webRequest id of the held request (uBlock passes it
+from imputnet/uBlock 1.77.4-5) and, while uBlock is still holding exactly that https request, starts the request's
+own lookup in parallel, in its own storage partition and network anonymization key, so the request finds the
+answer cached. Helium measured page loads with a 25 ms resolver: TTFB 89 -> 64 ms, FCP 219 -> 179 ms, LCP 253 -> 214
+ms.
+
+The warmup runs only for the bundled uBlock component (Manifest::IsUBlockComponent, a kComponent extension), only
+for a request it still blocks in onBeforeRequest in exactly that profile (WebRequestEventRouter::
+GetBlockedRequestInfo), only when the proxy lookup in the request's own partition says it connects directly (other
+proxies resolve the host remotely, and SOCKS4 caches it under another key), and only under a network restrictions id
+the request would also use: browser-initiated navigations, and document subresources of frames with no
+Connection-Allowlist. WebRequestInfo learns the request's network anonymization key, whether a document's
+subresource loader made it, and the frame tree node a navigation targets, so the lookup lands in a container's
+partition, not the default one. The lookup is speculative (kPreconnect) and its result is dropped; it only fills
+the host cache.
+
+An older engine rejects the fourth dns.resolve argument synchronously, and uBlock then turns DNS uncloaking off
+(disableDNS) instead of failing requests, so the newer uBlock on an older engine filters as before without
+uncloaking.
+
+--- a/extensions/browser/api/dns/BUILD.gn
++++ b/extensions/browser/api/dns/BUILD.gn
+@@ -24,6 +24,7 @@ source_set("dns") {
+   deps = [
+     "//base",
+     "//content/public/browser",
++    "//extensions/common",
+     "//extensions/common/api",
+     "//url",
+   ]
+--- a/extensions/browser/api/dns/dns_api.cc
++++ b/extensions/browser/api/dns/dns_api.cc
+@@ -8,13 +8,25 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/location.h"
++#include "base/memory/raw_ptr.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/time/time.h"
++#include "base/unguessable_token.h"
+ #include "base/values.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/global_routing_id.h"
++#include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/storage_partition.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/api/web_request/extension_web_request_event_router.h"
++#include "extensions/browser/api/web_request/web_request_info.h"
+ #include "extensions/common/api/dns.h"
++#include "extensions/common/extension_id.h"
++#include "extensions/common/manifest.h"
++#include "extensions/common/mojom/manifest.mojom-shared.h"
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "net/base/host_port_pair.h"
+ #include "net/base/ip_address.h"
+ #include "net/base/net_errors.h"
+@@ -22,8 +34,11 @@
+ #include "net/base/proxy_chain.h"
+ #include "net/base/proxy_server.h"
+ #include "net/dns/public/resolve_error_info.h"
++#include "services/network/public/cpp/constants.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "url/scheme_host_port.h"
++#include "url/url_constants.h"
+ 
+ using content::BrowserThread;
+ using extensions::api::dns::DNSRecord;
+@@ -32,6 +47,101 @@ namespace Resolve = extensions::api::dns::Resolve;
+ 
+ namespace extensions {
+ 
++namespace {
++
++class RequestHostPrefetch : public network::mojom::ResolveHostClient {
++ public:
++  void OnComplete(int result,
++                  const net::ResolveErrorInfo& resolve_error_info,
++                  const net::AddressList& resolved_addresses,
++                  const net::HostResolverEndpointResults&
++                      alternative_endpoints) override {}
++  void OnTextResults(const std::vector<std::string>& text_results) override {}
++  void OnHostnameResults(const std::vector<net::HostPortPair>& hosts) override {
++  }
++};
++
++bool MayHaveConnectionAllowlist(content::RenderFrameHost* frame) {
++  if (!frame->HasPolicyContainerHost()) {
++    return true;
++  }
++
++  const network::ConnectionAllowlists& allowlists =
++      frame->GetConnectionAllowlists();
++  return allowlists.enforced.has_value() || allowlists.report_only.has_value();
++}
++
++}
++
++class RequestHostProxyCheck : public network::mojom::ProxyLookupClient {
++ public:
++  RequestHostProxyCheck(content::BrowserContext* browser_context,
++                        const ExtensionId& extension_id,
++                        uint64_t request_id,
++                        content::RenderFrameHost* frame,
++                        const GURL& url,
++                        const net::NetworkAnonymizationKey&
++                            network_anonymization_key,
++                        const base::UnguessableToken& network_restrictions_id)
++      : browser_context_(browser_context),
++        extension_id_(extension_id),
++        request_id_(request_id),
++        frame_id_(frame->GetGlobalId()),
++        url_(url),
++        network_anonymization_key_(network_anonymization_key),
++        network_restrictions_id_(network_restrictions_id) {
++    frame->GetStoragePartition()->GetNetworkContext()->LookUpProxyForURL(
++        url_, network_anonymization_key_, receiver_.BindNewPipeAndPassRemote());
++  }
++
++  void OnProxyLookupComplete(
++      int32_t net_error,
++      const std::optional<net::ProxyInfo>& proxy_info) override {
++    receiver_.reset();
++    if (net_error != net::OK || !proxy_info || proxy_info->is_empty() ||
++        !proxy_info->proxy_chain().is_direct()) {
++      return;
++    }
++
++    const WebRequestInfo* request =
++        WebRequestEventRouter::Get(browser_context_)
++            ->GetBlockedRequestInfo(browser_context_, request_id_,
++                                    extension_id_);
++    if (!request || request->url != url_) {
++      return;
++    }
++
++    content::RenderFrameHost* frame =
++        content::RenderFrameHost::FromID(frame_id_);
++    if (!frame) {
++      return;
++    }
++
++    auto parameters = network::mojom::ResolveHostParameters::New();
++    parameters->network_restrictions_id = network_restrictions_id_;
++    parameters->is_speculative = true;
++    parameters->purpose =
++        network::mojom::ResolveHostParameters::Purpose::kPreconnect;
++    mojo::PendingRemote<network::mojom::ResolveHostClient> client;
++    mojo::MakeSelfOwnedReceiver(std::make_unique<RequestHostPrefetch>(),
++                                client.InitWithNewPipeAndPassReceiver());
++    frame->GetStoragePartition()->GetNetworkContext()->ResolveHost(
++        network::mojom::HostResolverHost::NewSchemeHostPort(
++            url::SchemeHostPort(url_)),
++        network_anonymization_key_, std::move(parameters), std::move(client));
++  }
++
++ private:
++  const raw_ptr<content::BrowserContext> browser_context_;
++  const ExtensionId extension_id_;
++  const uint64_t request_id_;
++  const content::GlobalRenderFrameHostId frame_id_;
++  const GURL url_;
++  const net::NetworkAnonymizationKey network_anonymization_key_;
++  const base::UnguessableToken network_restrictions_id_;
++  mojo::Receiver<network::mojom::ProxyLookupClient> receiver_{this};
++};
++
+ DnsResolveFunction::DnsResolveFunction() = default;
+ 
+ DnsResolveFunction::~DnsResolveFunction() = default;
+@@ -68,10 +178,19 @@ ExtensionFunction::ResponseAction DnsResolveFunction::Run() {
+     return RespondNow(Error(net::ErrorToString(net::ERR_ABORTED)));
+   }
+ 
++  request_url_ = request_url;
++  uint64_t request_id;
++  if (params->request_id && base::StringToUint64(*params->request_id,
++                                                 &request_id)) {
++    request_id_ = request_id;
++  }
++
+   // Balanced in OnComplete() or OnBrowserContextShutdown().
+   AddRef();
+   request_pending_ = true;
+   if (request_url.is_valid()) {
++    PrefetchRequestHost();
++
+     auto proxy_client = proxy_receiver_.BindNewPipeAndPassRemote();
+     proxy_receiver_.set_disconnect_handler(
+         base::BindOnce(&DnsResolveFunction::OnProxyLookupComplete,
+@@ -101,6 +220,7 @@ void DnsResolveFunction::OnBrowserContextShutdown() {
+   proxy_lookup_timer_.Stop();
+   proxy_receiver_.reset();
+   receiver_.reset();
++  request_host_proxy_check_.reset();
+   if (!request_pending_) {
+     return;
+   }
+@@ -160,6 +280,66 @@ void DnsResolveFunction::ResolveHost() {
+       net::AddressList(), net::HostResolverEndpointResults()));
+ }
+ 
++void DnsResolveFunction::PrefetchRequestHost() {
++  if (!browser_context() || !request_id_ ||
++      !request_url_.SchemeIs(url::kHttpsScheme)) {
++    return;
++  }
++
++  if (extension()->location() != mojom::ManifestLocation::kComponent ||
++      !Manifest::IsUBlockComponent(extension()->id())) {
++    return;
++  }
++
++  const WebRequestInfo* request =
++      WebRequestEventRouter::Get(browser_context())
++          ->GetBlockedRequestInfo(browser_context(), *request_id_,
++                                  extension()->id());
++  if (!request || request->url != request_url_) {
++    return;
++  }
++
++  content::RenderFrameHost* frame = nullptr;
++  if (request->is_navigation_request) {
++    if (content::WebContents* web_contents =
++            content::WebContents::FromFrameTreeNodeId(
++                request->navigation_frame_tree_node_id)) {
++      frame = web_contents->UnsafeFindFrameByFrameTreeNodeId(
++          request->navigation_frame_tree_node_id);
++    }
++  } else {
++    frame = content::RenderFrameHost::FromID(request->global_id);
++  }
++
++  if (!frame) {
++    return;
++  }
++
++  std::optional<base::UnguessableToken> network_restrictions_id;
++  if (request->is_navigation_request) {
++    if (!request->initiator) {
++      network_restrictions_id = network::GetNoOpNetworkRestrictionsId();
++    }
++  } else if (request->is_document_subresource &&
++             !MayHaveConnectionAllowlist(frame)) {
++    network_restrictions_id = frame->GetNetworkRestrictionsID();
++  }
++
++  if (!network_restrictions_id || network_restrictions_id->is_empty()) {
++    return;
++  }
++
++  const net::NetworkAnonymizationKey network_anonymization_key =
++      request->network_anonymization_key
++          ? *request->network_anonymization_key
++          : frame->GetIsolationInfoForSubresources()
++                .network_anonymization_key();
++
++  request_host_proxy_check_ = std::make_unique<RequestHostProxyCheck>(
++      browser_context(), extension()->id(), *request_id_, frame, request->url,
++      network_anonymization_key, *network_restrictions_id);
++}
++
+ void DnsResolveFunction::OnComplete(
+     int result,
+     const net::ResolveErrorInfo& resolve_error_info,
+@@ -173,6 +353,7 @@ void DnsResolveFunction::OnComplete(
+   proxy_lookup_timer_.Stop();
+   proxy_receiver_.reset();
+   receiver_.reset();
++  request_host_proxy_check_.reset();
+ 
+   if (result != net::OK) {
+     Respond(Error(net::ErrorToString(result)));
+--- a/extensions/browser/api/dns/dns_api.h
++++ b/extensions/browser/api/dns/dns_api.h
+@@ -5,12 +5,14 @@
+ #ifndef EXTENSIONS_BROWSER_API_DNS_DNS_API_H_
+ #define EXTENSIONS_BROWSER_API_DNS_DNS_API_H_
+ 
++#include <memory>
+ #include <optional>
+ #include <string>
+ 
+ #include "base/timer/timer.h"
+ #include "extensions/browser/extension_function.h"
+ #include "extensions/buildflags/buildflags.h"
++#include "url/gurl.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "net/base/address_list.h"
+ #include "net/dns/public/host_resolver_results.h"
+@@ -23,6 +25,8 @@ static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+ 
+ namespace extensions {
+ 
++class RequestHostProxyCheck;
++
+ class DnsResolveFunction : public ExtensionFunction,
+                            public network::ResolveHostClientBase,
+                            public network::mojom::ProxyLookupClient {
+@@ -40,6 +44,7 @@ class DnsResolveFunction : public ExtensionFunction,
+ 
+  private:
+   void ResolveHost();
++  void PrefetchRequestHost();
+ 
+   // network::mojom::ProxyLookupClient implementation:
+   void OnProxyLookupComplete(
+@@ -55,12 +60,15 @@ class DnsResolveFunction : public ExtensionFunction,
+ 
+   std::string hostname_;
+   bool include_canonical_name_ = false;
++  GURL request_url_;
++  std::optional<uint64_t> request_id_;
+   bool request_pending_ = false;
+   base::OneShotTimer proxy_lookup_timer_;
+ 
+   // One reference keeps `this` alive while request_pending_ is true, until
+   // OnComplete() or OnBrowserContextShutdown() releases it.
+   mojo::Receiver<network::mojom::ProxyLookupClient> proxy_receiver_{this};
++  std::unique_ptr<RequestHostProxyCheck> request_host_proxy_check_;
+   mojo::Receiver<network::mojom::ResolveHostClient> receiver_{this};
+ };
+ 
+--- a/extensions/browser/api/web_request/extension_web_request_event_router.cc
++++ b/extensions/browser/api/web_request/extension_web_request_event_router.cc
+@@ -2968,6 +2968,42 @@ WebRequestEventRouter::BlockedRequest* WebRequestEventRouter::GetBlockedRequest(
+   return it == blocked_requests_.end() ? nullptr : &it->second;
+ }
+ 
++const WebRequestInfo* WebRequestEventRouter::GetBlockedRequestInfo(
++    content::BrowserContext* browser_context,
++    uint64_t request_id,
++    const ExtensionId& extension_id) {
++  BlockedRequest* blocked_request = GetBlockedRequest(request_id);
++  if (!blocked_request || !blocked_request->request ||
++      blocked_request->browser_context != browser_context ||
++      blocked_request->event != EventTypes::kOnBeforeRequest) {
++    return nullptr;
++  }
++
++  for (const auto& [target, extra_info_spec] :
++       blocked_request->pending_targets) {
++    if (target.extension_id == extension_id) {
++      return blocked_request->request;
++    }
++  }
++
++  const auto data_it = data_.find(GetBrowserContextID(browser_context));
++  if (data_it == data_.end()) {
++    return nullptr;
++  }
++
++  for (const auto& [event_name, listeners] :
++       data_it->second.active_listeners) {
++    for (const auto& listener : listeners) {
++      if (listener->id.extension_id == extension_id &&
++          listener->blocked_requests.contains(request_id)) {
++        return blocked_request->request;
++      }
++    }
++  }
++
++  return nullptr;
++}
++
+ WebRequestEventRouter::BlockedRequest*
+ WebRequestEventRouter::GetBlockedRequestForEvent(
+     uint64_t request_id,
+--- a/extensions/browser/api/web_request/extension_web_request_event_router.h
++++ b/extensions/browser/api/web_request/extension_web_request_event_router.h
+@@ -383,6 +383,11 @@ class WebRequestEventRouter : public KeyedService,
+   size_t GetListenerCountForTesting(content::BrowserContext* browser_context,
+                                     const std::string& event_name);
+ 
++  const WebRequestInfo* GetBlockedRequestInfo(
++      content::BrowserContext* browser_context,
++      uint64_t request_id,
++      const ExtensionId& extension_id);
++
+   // Get the number of blocked requests owned by `browser_context` - for
+   // testing only.
+   size_t GetBlockedRequestCountForTesting(
+--- a/extensions/browser/api/web_request/web_request_info.cc
++++ b/extensions/browser/api/web_request/web_request_info.cc
+@@ -271,6 +271,13 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
+ 
+   DCHECK_EQ(is_navigation_request, this->navigation_id.has_value());
+ 
++  if (request.trusted_params &&
++      !request.trusted_params->isolation_info.network_anonymization_key()
++           .IsEmpty()) {
++    network_anonymization_key =
++        request.trusted_params->isolation_info.network_anonymization_key();
++  }
++
+   InitializeWebViewAndFrameData(navigation_ui_data.get());
+ 
+   // Determine whether this request is for privileged content (see //chrome's
+@@ -283,6 +290,7 @@ WebRequestInfoInitParams::WebRequestInfoInitParams(
+   // and is consulted directly.
+   if (navigation_ui_data) {
+     is_privileged = navigation_ui_data->is_privileged();
++    navigation_frame_tree_node_id = navigation_ui_data->frame_tree_node_id();
+   } else if (content::RenderProcessHost* process =
+                  content::RenderProcessHost::FromID(global_id.child_id)) {
+     is_privileged = process->IsPrivileged();
+@@ -372,7 +380,10 @@ WebRequestInfo::WebRequestInfo(WebRequestInfoInitParams params)
+       is_service_worker_script(params.is_service_worker_script),
+       navigation_id(std::move(params.navigation_id)),
+       parent_routing_id(params.parent_routing_id),
+-      is_privileged(params.is_privileged) {}
++      is_privileged(params.is_privileged),
++      network_anonymization_key(std::move(params.network_anonymization_key)),
++      is_document_subresource(params.is_document_subresource),
++      navigation_frame_tree_node_id(params.navigation_frame_tree_node_id) {}
+ 
+ WebRequestInfo::~WebRequestInfo() = default;
+ 
+--- a/extensions/browser/api/web_request/web_request_info.h
++++ b/extensions/browser/api/web_request/web_request_info.h
+@@ -15,6 +15,7 @@
+ #include "base/containers/flat_map.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/values.h"
++#include "content/public/browser/frame_tree_node_id.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/common/child_process_id.h"
+ #include "extensions/browser/api/declarative_net_request/request_action.h"
+@@ -22,6 +23,7 @@
+ #include "extensions/buildflags/buildflags.h"
+ #include "extensions/common/api/web_request/web_request_resource_type.h"
+ #include "ipc/constants.mojom-forward.h"
++#include "net/base/network_anonymization_key.h"
+ #include "net/http/http_request_headers.h"
+ #include "net/http/http_response_headers.h"
+ #include "net/ssl/ssl_info.h"
+@@ -79,6 +81,9 @@ struct WebRequestInfoInitParams {
+   std::optional<int64_t> navigation_id;
+   content::GlobalRenderFrameHostId parent_routing_id;
+   bool is_privileged = false;
++  std::optional<net::NetworkAnonymizationKey> network_anonymization_key;
++  bool is_document_subresource = false;
++  content::FrameTreeNodeId navigation_frame_tree_node_id;
+ 
+  private:
+   void InitializeWebViewAndFrameData(
+@@ -214,6 +219,12 @@ struct WebRequestInfo {
+   // since a navigation may have no live renderer process to consult later.
+   const bool is_privileged;
+ 
++  const std::optional<net::NetworkAnonymizationKey> network_anonymization_key;
++
++  const bool is_document_subresource;
++
++  const content::FrameTreeNodeId navigation_frame_tree_node_id;
++
+   // For SecurityInfo object.
+   std::optional<net::SSLInfo> ssl_info;
+ };
+--- a/extensions/browser/api/web_request/web_request_proxying_url_loader_factory.cc
++++ b/extensions/browser/api/web_request/web_request_proxying_url_loader_factory.cc
+@@ -284,7 +284,7 @@ void WebRequestProxyingURLLoaderFactory::InProgressRequest::
+   network::ResourceRequest request_for_info = request_;
+   request_for_info.request_initiator = original_initiator_;
+   // TODO(crbug.com/379869738): Port render_process_id_ to ChildProcessId.
+-  info_.emplace(WebRequestInfoInitParams(
++  WebRequestInfoInitParams info_params(
+       profile_request_id_,
+       content::GlobalRenderFrameHostId(factory_->render_process_id_,
+                                        frame_routing_id_),
+@@ -292,7 +292,11 @@ void WebRequestProxyingURLLoaderFactory::InProgressRequest::
+                                     : nullptr,
+       request_for_info, factory_->IsForDownload(),
+       !(options_ & network::mojom::kURLLoadOptionSynchronous),
+-      factory_->IsForServiceWorkerScript(), factory_->navigation_id_));
++      factory_->IsForServiceWorkerScript(), factory_->navigation_id_);
++  info_params.is_document_subresource =
++      factory_->loader_factory_type_ ==
++      content::ContentBrowserClient::URLLoaderFactoryType::kDocumentSubResource;
++  info_.emplace(std::move(info_params));
+ 
+   // The value of `has_any_extra_headers_listeners_` is constant for the
+   // lifetime of InProgressRequest and determines whether the request is made
+--- a/extensions/common/api/dns.webidl
++++ b/extensions/common/api/dns.webidl
+@@ -26,7 +26,7 @@ interface Dns {
+   // |PromiseValue|: record
+   static Promise<DNSRecord> resolve(
+       DOMString hostname, optional sequence<ResolveFlag> flags,
+-      optional DOMString requestUrl);
++      optional DOMString requestUrl, optional DOMString requestId);
+ };
+ 
+ partial interface Browser {

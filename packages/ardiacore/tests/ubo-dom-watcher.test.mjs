@@ -77,6 +77,7 @@ async function buildPatchedFiles() {
       storage: readFileSync(join(vendor, "ubo/ext/js/storage.js"), "utf8"),
       about: readFileSync(join(vendor, "ubo/ext/js/about.js"), "utf8"),
       assets: readFileSync(join(vendor, "ubo/ext/assets/assets.json"), "utf8"),
+      vapiBackground: readFileSync(join(vendor, "ubo/ext/js/vapi-background-ext.js"), "utf8"),
     };
   } finally {
     rmSync(vendor, { recursive: true, force: true });
@@ -227,4 +228,12 @@ test("patched Helium uBO strips Helium branding, restores filter updates, and av
   assert.ok(files.contentscript.includes("document.getElementsByTagName('noscript').length !== 0"), "noscript check skips IPC when no noscript tag exists");
   assert.ok(files.storage.includes("vAPI.Net.canSuspend() && µb.readyToFilter"), "startup filter load does not suspend before readyToFilter");
   assert.ok(files.storage.includes("if ( suspended ) {\n            suspended = false;\n            vAPI.net.unsuspend();\n        }"), "startup filter load only unsuspends when it suspended");
+});
+
+test("patched Helium uBO hands dns.resolve the held request's id so the engine can start the page's own lookup", { timeout: 180_000 }, async (t) => {
+  const files = await patchedFiles(t);
+  if (!files) return;
+  const calls = files.vapiBackground.match(/browser\.dns\.resolve\([^)]*\)/g) ?? [];
+  assert.deepEqual(calls, ["browser.dns.resolve(hn, [ 'canonical_name' ], details.url, details.requestId)"]);
+  assert.ok(/pending = browser\.dns\.resolve\([^)]*\);\s*\} catch \{[^}]*this\.disableDNS\(\);/.test(files.vapiBackground), "an engine that rejects the request id turns uncloaking off instead of failing requests");
 });

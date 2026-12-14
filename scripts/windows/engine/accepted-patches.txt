@@ -56,6 +56,7 @@ chromium-helium-ntp-third-party.patch
 chromium-helium-context-menu-cast.patch
 chromium-helium-devtools-inspect-shortcut.patch
 chromium-helium-canvas-noise-keeps-channel-limits.patch
+chromium-helium-ublock-dns-request-prefetch.patch
 chromium-neterror-game.patch
 chromium-branding.patch
 chromium-pref-hash-safe-storage-key-change.patch
