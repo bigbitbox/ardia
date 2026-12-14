@@ -2601,6 +2601,7 @@ pub struct Window {
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
+    drag_outlived_activation: Option<EntityId>,
     pub(crate) refreshing: bool,
     pub(crate) view_cache_disabled: usize,
     force_render_epoch: u64,
@@ -3674,6 +3675,7 @@ impl Window {
                         window.active.set(active);
                         window.modifiers = window.platform_window.modifiers();
                         window.capslock = window.platform_window.capslock();
+                        window.hand_drag_to_platform_on_activation_change(active, cx);
                         window
                             .activation_observers
                             .clone()
@@ -3971,6 +3973,7 @@ impl Window {
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
+            drag_outlived_activation: None,
             refreshing: false,
             view_cache_disabled: 0,
             force_render_epoch: 0,
@@ -10195,6 +10198,22 @@ impl Window {
         self.offer_drag_to_platform_at(position, cx);
     }
 
+    fn hand_drag_to_platform_on_activation_change(&mut self, active: bool, cx: &mut App) {
+        self.drag_outlived_activation = None;
+        if active {
+            return;
+        }
+        let Some(drag) = cx
+            .active_drag
+            .as_ref()
+            .filter(|drag| drag.external_payload_source.is_some())
+        else {
+            return;
+        };
+        self.drag_outlived_activation = Some(drag.view.entity_id());
+        self.offer_active_drag_to_platform(cx);
+    }
+
     fn offer_drag_to_platform_at(&mut self, position: Point<Pixels>, cx: &mut App) {
         let Some(drag) = cx
             .active_drag
@@ -10204,10 +10223,12 @@ impl Window {
             return;
         };
         let leaves_over_native_views = drag.external_payload_over_native_views;
+        let leaves_anywhere = self.drag_outlived_activation == Some(drag.view.entity_id());
         if !self.platform_window.can_start_external_drag() {
             return;
         }
-        if Bounds::new(Point::default(), self.viewport_size).contains(&position)
+        if !leaves_anywhere
+            && Bounds::new(Point::default(), self.viewport_size).contains(&position)
             && !(leaves_over_native_views && self.hit_test_native_view(position).is_some())
         {
             return;
@@ -10220,7 +10241,9 @@ impl Window {
             return;
         };
         let Some(payload) = payload_source(self, cx) else {
-            if leaves_over_native_views && let Some(drag) = cx.active_drag.as_mut() {
+            if (leaves_over_native_views || leaves_anywhere)
+                && let Some(drag) = cx.active_drag.as_mut()
+            {
                 drag.external_payload_source = Some(payload_source);
             }
             return;

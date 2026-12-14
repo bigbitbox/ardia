@@ -3136,4 +3136,82 @@ mod tests {
         );
         assert_eq!(resolved.get(), 1);
     }
+
+    fn still_dragging_inside(
+        cx: &mut TestAppContext,
+        window: WindowHandle<DragOverNativeView>,
+    ) -> bool {
+        window.update(cx, |_, _, cx| cx.has_active_drag()).unwrap()
+    }
+
+    #[gpui::test]
+    fn a_drag_held_as_the_app_is_left_hands_off_to_the_platform_where_it_is(
+        cx: &mut TestAppContext,
+    ) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let (window, platform_window, _) = drag_toward_native_view(
+            cx,
+            crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path.clone(), false)])),
+        );
+        platform_window.simulate_active_status_change(false);
+        assert_eq!(
+            platform_window.external_drag_files(),
+            vec![(path, false)],
+            "the platform keeps the files following the pointer into the app switched to"
+        );
+        assert!(
+            !still_dragging_inside(cx, window),
+            "the platform owns the drag"
+        );
+        let (text_window, text_platform_window, _) =
+            drag_toward_native_view(cx, crate::ExternalDragPayload::Text("hello".into()));
+        text_platform_window.simulate_active_status_change(false);
+        assert_eq!(
+            text_platform_window.external_drag_texts(),
+            vec!["hello".to_owned()]
+        );
+        assert!(!still_dragging_inside(cx, text_window));
+    }
+
+    #[gpui::test]
+    fn files_ready_after_the_app_is_left_still_hand_off_until_it_comes_back(
+        cx: &mut TestAppContext,
+    ) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        for comes_back in [false, true] {
+            let (window, platform_window, _) = drag_toward_native_view(
+                cx,
+                crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(
+                    path.clone(),
+                    false,
+                )])),
+            );
+            let ready = window.update(cx, |view, _, _| view.ready.clone()).unwrap();
+            ready.set(false);
+            platform_window.simulate_active_status_change(false);
+            assert!(platform_window.external_drag_files().is_empty());
+            assert!(still_dragging_inside(cx, window));
+            if comes_back {
+                platform_window.simulate_active_status_change(true);
+            }
+            ready.set(true);
+            window
+                .update(cx, |_, window, cx| window.offer_active_drag_to_platform(cx))
+                .unwrap();
+            if comes_back {
+                assert!(
+                    platform_window.external_drag_files().is_empty(),
+                    "back in the active window the drag waits for the edge again"
+                );
+                assert!(still_dragging_inside(cx, window));
+            } else {
+                assert_eq!(
+                    platform_window.external_drag_files(),
+                    vec![(path.clone(), false)],
+                    "files checked after the switch still follow the pointer out"
+                );
+                assert!(!still_dragging_inside(cx, window));
+            }
+        }
+    }
 }
