@@ -86,6 +86,7 @@ class LinuxPageMedia : public content::WebContentsObserver,
   void CaptureChanged(content::WebContents* contents);
   LinuxMediaAccess Access() const;
   LinuxPageVideo PageVideo() const;
+  content::RenderFrameHost* VideoFrame() const;
   void UpdateNowPlaying();
   void MediaCommand(const base::ListValue& args, Done done);
   void RequestPictureInPicture(const base::ListValue& args, bool activation, Done done);

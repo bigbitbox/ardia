@@ -375,7 +375,8 @@ bool DispatchDesktopTabOp(content::WebContents* contents,
 
 void RunDesktopMediaCommand(content::WebContents* contents,
                             std::string_view action,
-                            std::optional<double> seconds) {
+                            std::optional<double> seconds,
+                            content::RenderFrameHost* video_frame) {
   if (!contents || action.empty()) {
     return;
   }
@@ -392,19 +393,28 @@ void RunDesktopMediaCommand(content::WebContents* contents,
     return;
   }
   auto* session = content::MediaSession::GetIfExists(contents);
-  auto* frame = session ? session->GetRoutedFrame() : nullptr;
+  content::RenderFrameHost* frame =
+      session ? session->GetRoutedFrame() : nullptr;
+  if (!frame) {
+    frame = video_frame;
+  }
   if (!frame) {
     frame = contents->GetPrimaryMainFrame();
-  }
-  while (frame && (frame->GetLastCommittedURL().IsAboutBlank() ||
-                   frame->GetLastCommittedURL().IsAboutSrcdoc())) {
-    frame = frame->GetParent();
   }
   if (!frame || !frame->GetPage().IsPrimary() || !frame->IsRenderFrameLive() ||
       !frame->IsActive()) {
     return;
   }
-  const GURL& url = frame->GetLastCommittedURL();
+  content::RenderFrameHost* document_owner = frame;
+  while (document_owner &&
+         (document_owner->GetLastCommittedURL().IsAboutBlank() ||
+          document_owner->GetLastCommittedURL().IsAboutSrcdoc())) {
+    document_owner = document_owner->GetParent();
+  }
+  if (!document_owner) {
+    return;
+  }
+  const GURL& url = document_owner->GetLastCommittedURL();
   if (!url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsFile()) {
     return;
   }

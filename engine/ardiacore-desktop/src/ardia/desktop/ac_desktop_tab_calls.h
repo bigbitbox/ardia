@@ -11,6 +11,7 @@
 #include "base/values.h"
 
 namespace content {
+class RenderFrameHost;
 class WebContents;
 }
 
@@ -66,7 +67,8 @@ void EvaluateDesktopTabScript(content::WebContents* contents,
 bool WakeDesktopTabIfSleeping(content::WebContents* contents);
 void RunDesktopMediaCommand(content::WebContents* contents,
                             std::string_view action,
-                            std::optional<double> seconds);
+                            std::optional<double> seconds,
+                            content::RenderFrameHost* video_frame = nullptr);
 
 }
 
