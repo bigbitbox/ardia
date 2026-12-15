@@ -406,6 +406,18 @@ impl AppCoordinator {
         self.link_click(tab) == LinkClick::PlainMouse
     }
 
+    pub(crate) fn plain_window_click_may_open_app(&self, disposition: &str) -> bool {
+        cfg!(target_os = "macos")
+            && disposition == "window"
+            && !self.config.background
+            && self.store.snapshot().settings.open_links_in_apps
+            && crate::new_tab_links::click_keys(
+                &crate::peek_links::last_mouse_up(),
+                self.clock_now(),
+                false,
+            ) == Some(0)
+    }
+
     fn link_click(&self, tab: EngineTabId) -> LinkClick {
         self.bridge
             .lock()

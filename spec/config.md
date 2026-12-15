@@ -86,7 +86,8 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
 - On macOS, `openLinksInApps` (`true`, synced) is Settings › Tabs › Links › Open links in installed apps.
   Ardia opens links in an installed app when the origin and profile match, just like Open in App. This applies
   to links from other apps when Ardia is the default browser and plain mouse clicks on `_blank` links that
-  open a foreground tab. An explicit request for a new browser window takes precedence.
+  open a foreground tab or a new window. An Air Traffic rule or hook that opens a link as a new window
+  takes precedence, and Shift-clicks keep opening a window or Peek.
   Typed or pasted addresses, keyboard and scripted opens, named targets, ⌘-clicks, middle clicks, private
   windows, WebKit tabs and links inside the app's own window keep opening as before. Set it to `false` to turn it off.
 - `launchActions` is a list of up to 20 Ardia command ids (`"newTab"`, or `"selectTab:2"` for a variant) that the app

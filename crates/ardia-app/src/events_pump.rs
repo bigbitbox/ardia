@@ -2481,7 +2481,8 @@ impl AppCoordinator {
         hidden: bool,
     ) {
         let opener = pending.opener_engine.filter(|_| {
-            crate::link_clicks::waits_for_click(&pending.disposition)
+            (crate::link_clicks::waits_for_click(&pending.disposition)
+                || self.plain_window_click_may_open_app(&pending.disposition))
                 && !self.link_click_decided(tab)
         });
         match opener {

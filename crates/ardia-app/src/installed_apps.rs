@@ -155,7 +155,8 @@ impl AppCoordinator {
         link: &crate::new_tab_links::ClickedLink,
     ) -> bool {
         let state = self.store.snapshot();
-        if link.disposition != "foreground_tab" || !self.opened_by_plain_mouse_click(tab) {
+        let opens_new_page = matches!(link.disposition.as_str(), "foreground_tab" | "window");
+        if !opens_new_page || !self.opened_by_plain_mouse_click(tab) {
             return false;
         }
         let Some(listed) = state.tab(pending.opener.as_str()) else {
