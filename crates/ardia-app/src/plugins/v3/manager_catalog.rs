@@ -488,7 +488,7 @@ impl Manager {
         if self.owns_official(id) {
             return None;
         }
-        let (found, running, problems) = {
+        let (found, running, mut problems) = {
             let plugins = self.plugins.lock();
             let entry = plugins.get(id)?;
             (
@@ -497,6 +497,9 @@ impl Manager {
                 entry.problems(),
             )
         };
+        if !running && self.refuses_in_safe_mode() {
+            problems.insert(0, super::super::safe_mode::SAFE_MODE_ON.to_owned());
+        }
         let manifest = found.manifest.as_ref().ok();
         let grants = self.book.lock().get(id).cloned();
         let enabled = manifest

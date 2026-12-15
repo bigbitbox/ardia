@@ -61,6 +61,27 @@ fn the_chrome_hears_each_safe_mode_change_once_and_in_order() {
     manager.shutdown();
 }
 
+#[test]
+fn a_user_plugins_page_explains_when_safe_mode_pauses_it() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    plugin(data.path(), json!({}));
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    let manager = manager(data.path(), config.path(), &engine, true);
+    started(&manager);
+    assert!(manager.enter_safe_mode(SafeModeReason::Inspector));
+    let detail = manager.user_detail(PLUGIN).unwrap();
+    assert!(!detail.active);
+    assert_eq!(
+        detail.problems.first().map(String::as_str),
+        Some(safe_mode::SAFE_MODE_ON)
+    );
+    manager.exit_safe_mode().unwrap();
+    let detail = manager.user_detail(PLUGIN).unwrap();
+    assert!(!detail.problems.iter().any(|p| p == safe_mode::SAFE_MODE_ON));
+    manager.shutdown();
+}
+
 const NORMAL: LaunchAsk = LaunchAsk {
     flag: false,
     shift_held: false,
