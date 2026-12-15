@@ -527,7 +527,8 @@ fn a_seek_drag_past_the_hover_players_edge_commits_before_dismissal(cx: &mut Tes
 }
 
 fn mini_held(browser: &Browser) -> bool {
-    crate::media::volume::held_under(&format!("mini:{}", browser.window))
+    let owner = format!("mini:{}", browser.window);
+    crate::media::volume::held_under(&owner) || crate::media::mini_player::seek_held_under(&owner)
 }
 
 fn slider_focused(browser: &Browser, cx: &mut TestAppContext) -> bool {
