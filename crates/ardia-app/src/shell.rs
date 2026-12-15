@@ -983,14 +983,14 @@ impl Shell {
 
     fn show_utility(&mut self, kind: UtilityWindowKind, activate: bool, cx: &mut App) {
         let background = self.coordinator.config().background;
-        let activates_app = activate && !background;
+        let activates = activate && !background;
         if let Some(handle) = self.utility.get(&kind).copied() {
             let _ = handle.update(cx, |_, window, _| {
                 crate::window_roles::float_utility(window, kind)
             });
             crate::window_roles::restack_utilities(&self.coordinator, cx);
-            crate::window_roles::bring_app_forward(activates_app, cx);
-            if ardia_ui::bring_forward_utility(handle, !background, cx) {
+            crate::window_roles::bring_app_forward(activates, cx);
+            if ardia_ui::bring_forward_utility(handle, activates, cx) {
                 return;
             }
             self.utility.remove(&kind);
@@ -1013,7 +1013,7 @@ impl Shell {
             }
             UtilityWindowKind::Settings => ardia_ui::open_settings_window(ui, cx),
             UtilityWindowKind::Import => ardia_ui::open_import_window(ui, cx),
-            UtilityWindowKind::Onboarding => ardia_ui::open_onboarding_picker(ui, cx),
+            UtilityWindowKind::Onboarding => ardia_ui::open_onboarding_picker(ui, activates, cx),
             UtilityWindowKind::Intro => ardia_ui::open_intro_window(ui, cx),
             UtilityWindowKind::PluginInspector => ardia_ui::open_plugin_inspector_window(cx),
         };
@@ -1022,16 +1022,16 @@ impl Shell {
         }
         let handle = match opened {
             Ok(handle) => {
-                crate::window_roles::bring_app_forward(activates_app, cx);
+                crate::window_roles::bring_app_forward(activates, cx);
                 let _ = handle.update(cx, |_, window, _| {
                     crate::window_roles::float_utility(window, kind);
                     let placed =
                         crate::window_frames::utility_native(window).is_some_and(|native| {
-                            crate::window_frames::place_utility(native, kind, !background)
+                            crate::window_frames::place_utility(native, kind, activates)
                         });
                     if !placed {
                         crate::window_frames::remember_utility_frame(window, kind);
-                        if !background {
+                        if activates {
                             window.activate_window();
                         }
                     }
@@ -2833,6 +2833,7 @@ mod tests {
         let intro: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
         let onboarding: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
         let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let in_use: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
         let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
         shell.utility.insert(UtilityWindowKind::Intro, intro);
         shell
@@ -2851,9 +2852,17 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             assert!(!cx.windows().contains(&intro));
+            in_use
+                .update(cx, |_, window, _| window.activate_window())
+                .unwrap();
             for effect in handoff {
                 shell.apply(effect, cx);
             }
+            assert_eq!(
+                cx.active_window(),
+                Some(in_use),
+                "the automatic handoff from Intro never activates the onboarding window"
+            );
         });
         assert_eq!(
             cx.app_activations(),
@@ -2864,7 +2873,8 @@ mod tests {
             shell.apply(
                 crate::ShellEffect::OpenUtility(UtilityWindowKind::Settings),
                 cx,
-            )
+            );
+            assert_eq!(cx.active_window(), Some(settings));
         });
         assert_eq!(cx.app_activations(), vec![true]);
     }
