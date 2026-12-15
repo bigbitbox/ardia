@@ -355,14 +355,34 @@ fn little_ardia_find_fields_follow_appearance_changes(cx: &mut TestAppContext) {
                     assert_eq!(style.text, expected.text);
                     assert_eq!(style.placeholder, expected.placeholder);
                 }
-                expected.text
+                (expected.text, expected.placeholder)
             })
             .expect("open")
     };
-    let dark_text = check_fields(cx, true);
+    let dark_text = check_fields(cx, true).0;
+    let install_theme = |text: &str, placeholder: &str| {
+        let json = serde_json::json!({"dark": {"textPrimary": text, "placeholder": placeholder}});
+        let parsed = ardia_theme::theme_file::parse_theme_file("find.json", &json.to_string());
+        assert!(parsed.problems.is_empty(), "{:?}", parsed.problems);
+        let guard = ardia_theme::theme_file::base_theme_here(parsed.roles);
+        host.set_official_plugins(None, None);
+        guard
+    };
+    let _first = install_theme("#FADADD", "#DDBBCC");
+    cx.run_until_parked();
+    assert_eq!(
+        check_fields(cx, true),
+        (gpui::rgb(0xFADADD).into(), gpui::rgb(0xDDBBCC).into())
+    );
+    let _second = install_theme("#BADCFE", "#99AABB");
+    cx.run_until_parked();
+    assert_eq!(
+        check_fields(cx, true),
+        (gpui::rgb(0xBADCFE).into(), gpui::rgb(0x99AABB).into())
+    );
     set_appearance("light");
     cx.run_until_parked();
-    assert_ne!(check_fields(cx, false), dark_text);
+    assert_ne!(check_fields(cx, false).0, dark_text);
 }
 
 #[gpui::test]

@@ -15,6 +15,7 @@ use gpui::{
 use crate::content::toolbar::is_new_tab_page;
 use crate::content::web_slot::{PageSlots, SlotCorners, web_slot};
 use crate::host::{HostCommand, UiHost};
+use crate::host_data::{HostLink, HostTopics};
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
 use crate::msg::{Emit, Msg};
@@ -121,7 +122,7 @@ pub struct LittleArdiaWindowView {
     toast_hold: crate::popovers::toast::ToastHold,
     toast_stack: crate::popovers::toast::ToastStack,
     _store: StoreLink,
-    _host_link: crate::host_data::HostLink,
+    _host_link: HostLink,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
     title: String,
     _subscriptions: Vec<Subscription>,
@@ -178,11 +179,9 @@ impl LittleArdiaWindowView {
             cx,
             Self::sync,
         );
-        let host_link = crate::host_data::HostLink::new(
+        let host_link = HostLink::new(
             host.host_signal(),
-            crate::host_data::HostTopics::PAGE
-                | crate::host_data::HostTopics::SITE
-                | crate::host_data::HostTopics::MENU_CLOSED,
+            HostTopics::PAGE | HostTopics::SITE | HostTopics::MENU_CLOSED | HostTopics::PLUGINS,
             window,
             cx,
             Self::on_host_data,
@@ -333,17 +332,7 @@ impl LittleArdiaWindowView {
                 self.refocus_page(window, cx);
             }
         }
-        if self
-            .look
-            .refresh(&self.state, self.window_id.as_str(), window.appearance())
-        {
-            self.sync_input_styles(cx);
-            self.backdrop.aim(
-                self.look.backdrop(crate::window::looks_active(window)),
-                false,
-                motion_clock::now(),
-            );
-        }
+        self.refresh_look(window, cx);
         let state = Arc::clone(&self.state);
         let own = self.window_id.clone();
         let closed_page_held_focus = self.natives.retain_handing_focus_to(
@@ -358,6 +347,18 @@ impl LittleArdiaWindowView {
             self.page_focus_parked = true;
         }
         cx.notify();
+    }
+
+    fn refresh_look(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let id = self.window_id.as_str();
+        if self.look.refresh(&self.state, id, window.appearance()) {
+            self.sync_input_styles(cx);
+            self.backdrop.aim(
+                self.look.backdrop(crate::window::looks_active(window)),
+                false,
+                motion_clock::now(),
+            );
+        }
     }
 
     fn release(&mut self, cx: &mut App) {
@@ -1056,20 +1057,23 @@ impl LittleArdiaWindowView {
         cx.notify();
     }
 
-    fn on_host_data(
-        &mut self,
-        topics: crate::host_data::HostTopics,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if topics.contains(crate::host_data::HostTopics::MENU_CLOSED) && self.page_focus_parked {
+    fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics.contains(HostTopics::PLUGINS)
+            && !self
+                .look
+                .is_current(&self.state, self.window_id.as_str(), window.appearance())
+        {
+            crate::scale::sync(&self.state, cx);
+            self.refresh_look(window, cx);
             cx.notify();
         }
-        if topics.contains(crate::host_data::HostTopics::PAGE) {
+        if topics.contains(HostTopics::PAGE) {
             self.on_page_swipes(window, cx);
             self.redraw_for_replace_note(cx);
         }
-        if topics.contains(crate::host_data::HostTopics::SITE) {
+        if topics.contains(HostTopics::SITE)
+            || (topics.contains(HostTopics::MENU_CLOSED) && self.page_focus_parked)
+        {
             cx.notify();
         }
     }
