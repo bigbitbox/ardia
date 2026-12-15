@@ -139,7 +139,9 @@ pub enum ShellEffect {
         token: Option<String>,
     },
     OpenUtility(UtilityWindowKind),
-    OpenOnboardingPicker,
+    OpenOnboardingPicker {
+        activate: bool,
+    },
     UtilityCommand {
         kind: UtilityWindowKind,
         command: String,
@@ -5367,7 +5369,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn open_onboarding_picker(&self) {
-        self.effect(ShellEffect::OpenOnboardingPicker);
+        self.effect(ShellEffect::OpenOnboardingPicker { activate: false });
     }
 
     fn open_utility_window(&self, kind: UtilityWindowKind) {

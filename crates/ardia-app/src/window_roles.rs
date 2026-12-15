@@ -144,6 +144,12 @@ pub fn mark_browser_window(
     }
 }
 
+pub fn forget_floating(window: Option<&WindowId>) {
+    if let Some(window) = window {
+        ardia_ui::sidebar::strip_drag::note_window_floating(window, false);
+    }
+}
+
 pub fn float_utility(window: &mut gpui::Window, kind: UtilityWindowKind) {
     if let Some(native) = crate::window_frames::utility_native(window) {
         float_for_window_managers(native, utility_role(kind));
@@ -189,12 +195,9 @@ pub fn restack_utilities(coordinator: &AppCoordinator, cx: &mut gpui::App) {
 }
 
 pub fn bring_app_forward(activate: bool, cx: &mut gpui::App) {
-    #[cfg(target_os = "macos")]
     if activate {
         cx.activate(true);
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = (activate, cx);
 }
 
 pub fn float_for_window_managers(window: NativeWindowHandle, role: WindowRole) {

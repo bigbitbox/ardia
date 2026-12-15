@@ -106,7 +106,15 @@ pub fn open_placeholder(
         window,
         title: SharedString::from(title.to_owned()),
     };
-    let handle = cx.open_window(options, move |_, cx| cx.new(move |_| view))?;
+    let handle = cx.open_window(options, move |_, cx| {
+        cx.new(move |cx| {
+            cx.on_release(|view: &mut PlaceholderView, _| {
+                crate::window_roles::forget_floating(view.window.as_ref())
+            })
+            .detach();
+            view
+        })
+    })?;
     Ok(handle.into())
 }
 
@@ -346,8 +354,8 @@ impl Shell {
                 self.onboarding_waits = Some(kind);
             }
             ShellEffect::OpenUtility(kind) => self.open_utility(kind, cx),
-            ShellEffect::OpenOnboardingPicker => {
-                self.show_utility(UtilityWindowKind::Onboarding, cx)
+            ShellEffect::OpenOnboardingPicker { activate } => {
+                self.show_utility(UtilityWindowKind::Onboarding, activate, cx)
             }
             ShellEffect::UtilityCommand { kind, command } => {
                 if let Some(handle) = self.utility.get(&kind).copied() {
@@ -973,17 +981,9 @@ impl Shell {
         );
     }
 
-    fn hands_off_from_intro(&self, kind: UtilityWindowKind, cx: &App) -> bool {
-        kind == UtilityWindowKind::Onboarding
-            && self
-                .utility
-                .get(&UtilityWindowKind::Intro)
-                .is_some_and(|intro| cx.windows().contains(intro))
-    }
-
-    fn show_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
+    fn show_utility(&mut self, kind: UtilityWindowKind, activate: bool, cx: &mut App) {
         let background = self.coordinator.config().background;
-        let activates_app = !background && !self.hands_off_from_intro(kind, cx);
+        let activates_app = activate && !background;
         if let Some(handle) = self.utility.get(&kind).copied() {
             let _ = handle.update(cx, |_, window, _| {
                 crate::window_roles::float_utility(window, kind)
@@ -2795,6 +2795,116 @@ mod tests {
             assert_eq!(cx.active_window(), Some(browser));
         });
         assert_eq!(cx.app_activations(), vec![true]);
+    }
+
+    #[gpui::test]
+    fn the_intro_handoff_never_activates_ardia_even_once_the_intro_has_closed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::{BrowserState, BrowserStore, ids::IdGen};
+        use ardia_ui::UiHost;
+        use ardia_ui::host::UtilityWindowKind;
+        use std::sync::Arc;
+
+        struct Blank;
+        impl gpui::Render for Blank {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("intro-handoff"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        assert!(!app.config().background);
+        let intro: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let onboarding: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        shell.utility.insert(UtilityWindowKind::Intro, intro);
+        shell
+            .utility
+            .insert(UtilityWindowKind::Onboarding, onboarding);
+        shell.utility.insert(UtilityWindowKind::Settings, settings);
+        app.open_onboarding_picker();
+        let handoff = app.take_effects();
+        assert_eq!(
+            handoff,
+            vec![crate::ShellEffect::OpenOnboardingPicker { activate: false }]
+        );
+        intro
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!cx.windows().contains(&intro));
+            for effect in handoff {
+                shell.apply(effect, cx);
+            }
+        });
+        assert_eq!(
+            cx.app_activations(),
+            Vec::<bool>::new(),
+            "the automatic handoff from Intro never pulls Ardia in front of the app in use"
+        );
+        cx.update(|cx| {
+            shell.apply(
+                crate::ShellEffect::OpenUtility(UtilityWindowKind::Settings),
+                cx,
+            )
+        });
+        assert_eq!(cx.app_activations(), vec![true]);
+    }
+
+    #[gpui::test]
+    fn closing_a_little_ardia_placeholder_stops_counting_it_as_floating(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::{BrowserState, BrowserStore, ids::IdGen};
+        use ardia_ui::sidebar::strip_drag::{note_window_floating, window_floating};
+        use std::sync::Arc;
+
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("little-placeholder"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        let little = ardia_state::WindowId::new("little-placeholder");
+        let handle = cx
+            .update(|cx| {
+                super::open_placeholder(cx, &app, Some(little.clone()), "Little Ardia", None)
+            })
+            .expect("a placeholder window");
+        note_window_floating(&little, true);
+        assert!(window_floating(&little));
+        handle
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            !window_floating(&little),
+            "a closed placeholder must not keep its window id in floating tracking"
+        );
     }
 
     #[test]
