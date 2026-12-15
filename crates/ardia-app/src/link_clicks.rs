@@ -406,11 +406,18 @@ impl AppCoordinator {
         self.link_click(tab) == LinkClick::PlainMouse
     }
 
-    pub(crate) fn plain_window_click_may_open_app(&self, disposition: &str) -> bool {
-        cfg!(target_os = "macos")
-            && disposition == "window"
-            && !self.config.background
-            && self.store.snapshot().settings.open_links_in_apps
+    pub(crate) fn plain_window_click_may_open_app(
+        &self,
+        pending: &crate::events_pump::PendingLink,
+    ) -> bool {
+        if !cfg!(target_os = "macos") || pending.disposition != "window" || self.config.background {
+            return false;
+        }
+        let state = self.store.snapshot();
+        state.settings.open_links_in_apps
+            && state
+                .window(pending.window.as_str())
+                .is_some_and(|window| window.kind == ardia_state::windows::WindowKind::Main)
             && crate::new_tab_links::click_keys(
                 &crate::peek_links::last_mouse_up(),
                 self.clock_now(),
