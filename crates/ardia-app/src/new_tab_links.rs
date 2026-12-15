@@ -368,7 +368,7 @@ impl AppCoordinator {
     pub(crate) fn place_link_tab_late(
         &self,
         tab: EngineTabId,
-        pending: PendingLink,
+        mut pending: PendingLink,
         info: TabInfo,
         link: ClickedLink,
     ) {
@@ -386,6 +386,22 @@ impl AppCoordinator {
             == "background_tab";
         let (info, mut link) = refreshed_after_launch(info, link, fresh);
         let state = self.store().snapshot();
+        let opener_shown = state.window(link.window.as_str()).is_some_and(|window| {
+            link.opener.as_ref().is_some_and(|opener| {
+                window.active_tab() == Some(opener)
+                    && state.tab(opener.as_str()).is_some_and(|tab| {
+                        tab.window_id == link.window
+                            && tab.profile_id == window.profile_id
+                            && link.profile.as_ref() == Some(&tab.profile_id)
+                    })
+            })
+        });
+        if link.page_route == Some(LinkRoute::Peek) && !opener_shown {
+            link.disposition = "background_tab".to_owned();
+            link.page_route = None;
+            link.opener = None;
+            pending.profile = pending.profile.or_else(|| link.profile.clone());
+        }
         let newer_peek = link.page_route == Some(LinkRoute::Peek)
             && state
                 .window(link.window.as_str())
