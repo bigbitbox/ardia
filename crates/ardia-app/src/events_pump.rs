@@ -2754,7 +2754,7 @@ impl AppCoordinator {
             mouse_seq: crate::peek_links::last_mouse_up().seq,
             peek: state
                 .window(window.as_str())
-                .and_then(|w| w.peek.as_ref())
+                .and_then(|w| w.chrome.peek.as_ref())
                 .map(|peek| peek.tab_id.clone()),
         };
         if self.capture_link_in_installed_app(tab, &pending, &info, &link) {

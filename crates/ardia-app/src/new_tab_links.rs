@@ -389,7 +389,7 @@ impl AppCoordinator {
         let newer_peek = link.page_route == Some(LinkRoute::Peek)
             && state
                 .window(link.window.as_str())
-                .and_then(|window| window.peek.as_ref())
+                .and_then(|window| window.chrome.peek.as_ref())
                 .is_some_and(|peek| Some(&peek.tab_id) != link.peek.as_ref());
         if blocked || newer_peek {
             link.disposition = "background_tab".to_owned();
