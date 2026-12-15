@@ -302,11 +302,8 @@ impl Palette {
             badge_fill: c(roles.badge_fill),
             progress_track: c(roles.progress_track),
             scrim: c(roles.scrim),
-            group_box: c(themed(
-                |r| r.tab_group_fill,
-                dia.tab_group_neutral_background,
-            )),
-            group_stroke: c(themed(|r| r.tab_group_stroke, dia.tab_group_sidebar_stroke)),
+            group_box: c(roles.tab_group_fill),
+            group_stroke: c(roles.tab_group_stroke),
             downloads_tint: c(themed(|r| r.icon, dia.downloads_button_tint)),
             prompt_fill: c(roles.prompt_fill),
             prompt_fill_hover: c(roles.prompt_fill_hover),
@@ -744,17 +741,19 @@ mod tests {
         ]
     }
 
-    fn fixed_dia_inks(p: &Palette) -> [Hsla; 5] {
+    fn fixed_dia_inks(p: &Palette) -> [Hsla; 7] {
         [
             p.menu_hover,
             p.command_text,
             p.command_placeholder,
             p.hairline,
             p.downloads_tint,
+            p.group_box,
+            p.group_stroke,
         ]
     }
 
-    fn stock_dia_inks(dark: bool) -> [Hsla; 5] {
+    fn stock_dia_inks(dark: bool) -> [Hsla; 7] {
         let dia = tokens::dia(dark);
         [
             hsla(dia.menu_item_background_hovered),
@@ -762,6 +761,8 @@ mod tests {
             hsla(dia.command_bar_placeholder),
             hsla(dia.primary_1200),
             hsla(dia.downloads_button_tint),
+            hsla(dia.tab_group_neutral_background),
+            hsla(dia.tab_group_sidebar_stroke),
         ]
     }
 
@@ -795,12 +796,29 @@ mod tests {
 
     #[test]
     fn a_theme_file_moves_menu_hover_and_command_field_ink_with_its_roles() {
-        const DARK: [&str; 5] = ["#4A4FD880", "#1B1B2F", "#1B1B2F99", "#4A4FD8", "#3C3C55"];
-        const LIGHT: [&str; 5] = ["#D84A8F40", "#F5F0E6", "#F5F0E6AA", "#D84A8F", "#E4DCCB"];
-        let layer = |inks: [&str; 5], popover: &str| {
+        const DARK: [&str; 7] = [
+            "#4A4FD880",
+            "#1B1B2F",
+            "#1B1B2F99",
+            "#4A4FD8",
+            "#3C3C55",
+            "#2A6F4E66",
+            "#2A6F4E",
+        ];
+        const LIGHT: [&str; 7] = [
+            "#D84A8F40",
+            "#F5F0E6",
+            "#F5F0E6AA",
+            "#D84A8F",
+            "#E4DCCB",
+            "#C9A22733",
+            "#C9A227",
+        ];
+        let layer = |inks: [&str; 7], popover: &str| {
             serde_json::json!({
                 "rowHover": inks[0], "textPrimary": inks[1], "placeholder": inks[2],
-                "divider": inks[3], "icon": inks[4], "popoverFill": popover
+                "divider": inks[3], "icon": inks[4], "tabGroupFill": inks[5],
+                "tabGroupStroke": inks[6], "popoverFill": popover
             })
         };
         let text = serde_json::json!({
@@ -823,6 +841,8 @@ mod tests {
                     roles.placeholder,
                     roles.divider,
                     roles.icon,
+                    roles.tab_group_fill,
+                    roles.tab_group_stroke,
                 ]
                 .map(hsla),
                 "dark {dark}"
@@ -839,6 +859,11 @@ mod tests {
                 "dark {dark}"
             );
             assert_ne!(look.p.menu_hover, stock_dia_inks(dark)[0]);
+            assert_eq!(
+                [look.p.group_box, look.p.group_stroke],
+                [given[5], given[6]],
+                "dark {dark}"
+            );
             let field = crate::primitives::text_input::InputStyle::command(
                 &look,
                 FieldSurface::PopoverField,
