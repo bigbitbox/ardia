@@ -169,6 +169,23 @@ test("the rounds run the full launch, session and windows phases, interleaved, a
   });
 });
 
+test("an --out ending in a newline leaves the sibling without the newline untouched", macOnly, () => {
+  withGate({
+    control: ["0.2.51", true],
+    candidate: ["0.2.52", true],
+    args: (c) => [c.candidate, "--control", c.control, "--out", join(c.scratch, "stable\n")],
+    before: ({ scratch }) => {
+      const sibling = join(scratch, "stable", "candidate");
+      mkdirSync(sibling, { recursive: true });
+      writeFileSync(join(sibling, "sentinel"), "keep");
+    },
+  }, ({ run, scratch, log }) => {
+    assert.ok(existsSync(join(scratch, "stable", "candidate", "sentinel")), log);
+    assert.ok(existsSync(join(scratch, "stable\n", "candidate", "Ardia.app")), log);
+    assert.equal(run.status, 15, log);
+  });
+});
+
 test("an --out too deep for the control socket is refused before anything is prepared", macOnly, () => {
   withGate({ args: (c) => [c.candidate, "--control", c.control, "--control-bundle", c.bundle, "--out", join(c.scratch, "x".repeat(60))] }, ({ run, calls, log }) => {
     assert.equal(run.status, 64, log);
