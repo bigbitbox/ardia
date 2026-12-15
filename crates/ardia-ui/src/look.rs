@@ -302,7 +302,10 @@ impl Palette {
             badge_fill: c(roles.badge_fill),
             progress_track: c(roles.progress_track),
             scrim: c(roles.scrim),
-            group_box: c(themed(|r| r.tab_group_fill, dia.tab_group_neutral_background)),
+            group_box: c(themed(
+                |r| r.tab_group_fill,
+                dia.tab_group_neutral_background,
+            )),
             group_stroke: c(themed(|r| r.tab_group_stroke, dia.tab_group_sidebar_stroke)),
             downloads_tint: c(themed(|r| r.icon, dia.downloads_button_tint)),
             prompt_fill: c(roles.prompt_fill),
