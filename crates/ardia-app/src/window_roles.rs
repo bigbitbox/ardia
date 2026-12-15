@@ -1,7 +1,11 @@
+use std::cell::RefCell;
+
 use ardia_engine::NativeWindowHandle;
 use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
 use ardia_ui::host::UtilityWindowKind;
+
+use crate::AppCoordinator;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowRole {
@@ -80,16 +84,40 @@ pub fn keep_above_other_apps(window: NativeWindowHandle) -> bool {
     }
 }
 
-pub fn open_above_floating_windows(window: NativeWindowHandle) -> WindowLayer {
+pub fn utility_level(
+    kind: UtilityWindowKind,
+    current: isize,
+    floating_browser_open: bool,
+) -> Option<isize> {
+    if kind == UtilityWindowKind::Intro || current > FLOATING_LEVEL {
+        return None;
+    }
+    let wanted = utility_layer(floating_browser_open).level();
+    (current != wanted).then_some(wanted)
+}
+
+fn floats_above_other_apps(window: NativeWindowHandle) -> bool {
     #[cfg(target_os = "macos")]
     {
-        mac::open_above_floating_windows(window.0.cast())
+        mac::floats_above_other_apps(window.0.cast())
     }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = window;
-        WindowLayer::Normal
+        false
     }
+}
+
+fn settle_utility_level(window: NativeWindowHandle, kind: UtilityWindowKind, floating: bool) {
+    #[cfg(target_os = "macos")]
+    mac::settle_utility_level(window.0.cast(), kind, floating);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, kind, floating);
+}
+
+thread_local! {
+    static UTILITIES: RefCell<Vec<(gpui::AnyWindowHandle, UtilityWindowKind)>> =
+        const { RefCell::new(Vec::new()) };
 }
 
 pub fn mark_browser_window(
@@ -119,17 +147,54 @@ pub fn mark_browser_window(
 pub fn float_utility(window: &mut gpui::Window, kind: UtilityWindowKind) {
     if let Some(native) = crate::window_frames::utility_native(window) {
         float_for_window_managers(native, utility_role(kind));
-        open_above_floating_windows(native);
+    }
+    let handle = window.window_handle();
+    UTILITIES.with_borrow_mut(|utilities| {
+        utilities.retain(|(known, _)| *known != handle);
+        utilities.push((handle, kind));
+    });
+}
+
+pub fn floating_browser_open(coordinator: &AppCoordinator, cx: &mut gpui::App) -> bool {
+    coordinator.gpui_windows().into_iter().any(|handle| {
+        handle
+            .update(cx, |_, window, _| {
+                crate::window_frames::utility_native(window).is_some_and(floats_above_other_apps)
+            })
+            .unwrap_or(false)
+    })
+}
+
+pub fn restack_utilities(coordinator: &AppCoordinator, cx: &mut gpui::App) {
+    let floating = floating_browser_open(coordinator, cx);
+    let utilities = UTILITIES.with_borrow(Clone::clone);
+    let closed: Vec<gpui::AnyWindowHandle> = utilities
+        .into_iter()
+        .filter(|(handle, kind)| {
+            handle
+                .update(cx, |_, window, _| {
+                    if let Some(native) = crate::window_frames::utility_native(window) {
+                        settle_utility_level(native, *kind, floating);
+                    }
+                })
+                .is_err()
+        })
+        .map(|(handle, _)| handle)
+        .collect();
+    if !closed.is_empty() {
+        UTILITIES.with_borrow_mut(|utilities| {
+            utilities.retain(|(handle, _)| !closed.contains(handle));
+        });
     }
 }
 
-pub fn bring_app_forward(background: bool, cx: &mut gpui::App) {
+pub fn bring_app_forward(activate: bool, cx: &mut gpui::App) {
     #[cfg(target_os = "macos")]
-    if !background {
+    if activate {
         cx.activate(true);
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (background, cx);
+    let _ = (activate, cx);
 }
 
 pub fn float_for_window_managers(window: NativeWindowHandle, role: WindowRole) {
@@ -165,7 +230,9 @@ mod mac {
     use objc2_foundation::NSString;
     use parking_lot::Mutex;
 
-    use super::{FLOATING_LEVEL, WindowLayer, WindowRole};
+    use ardia_ui::host::UtilityWindowKind;
+
+    use super::{FLOATING_LEVEL, WindowRole};
 
     static ROLE_KEY: u8 = 0;
     static HOOKED: Mutex<Vec<(usize, Imp)>> = Mutex::new(Vec::new());
@@ -253,39 +320,26 @@ mod mac {
         true
     }
 
-    pub fn open_above_floating_windows(window: *mut AnyObject) -> WindowLayer {
+    pub fn floats_above_other_apps(window: *mut AnyObject) -> bool {
         if window.is_null() {
-            return WindowLayer::Normal;
-        }
-        let layer = super::utility_layer(another_floating_window_shows(window));
-        if layer == WindowLayer::AboveOtherApps {
-            unsafe {
-                let _: () = msg_send![window, setLevel: layer.level()];
-            }
-        }
-        layer
-    }
-
-    fn another_floating_window_shows(except: *mut AnyObject) -> bool {
-        let app = crate::main_thread::mac::app();
-        if app.is_null() {
             return false;
         }
         unsafe {
-            let windows: Option<Retained<AnyObject>> = msg_send![app, windows];
-            let Some(windows) = windows else {
-                return false;
-            };
-            let count: usize = msg_send![&*windows, count];
-            (0..count).any(|index| {
-                let other: *mut AnyObject = msg_send![&*windows, objectAtIndex: index];
-                if other.is_null() || std::ptr::eq(other, except) {
-                    return false;
-                }
-                let visible: bool = msg_send![other, isVisible];
-                let level: isize = msg_send![other, level];
-                visible && level == FLOATING_LEVEL
-            })
+            let visible: bool = msg_send![window, isVisible];
+            let level: isize = msg_send![window, level];
+            visible && level == FLOATING_LEVEL
+        }
+    }
+
+    pub fn settle_utility_level(window: *mut AnyObject, kind: UtilityWindowKind, floating: bool) {
+        if window.is_null() {
+            return;
+        }
+        let current: isize = unsafe { msg_send![window, level] };
+        if let Some(level) = super::utility_level(kind, current, floating) {
+            unsafe {
+                let _: () = msg_send![window, setLevel: level];
+            }
         }
     }
 
@@ -349,5 +403,41 @@ mod tests {
     fn utility_windows_open_above_a_floating_window_and_normal_otherwise() {
         assert_eq!(utility_layer(true), WindowLayer::AboveOtherApps);
         assert_eq!(utility_layer(false), WindowLayer::Normal);
+    }
+
+    #[test]
+    fn utilities_rise_with_a_floating_browser_window_and_settle_back_once_it_goes() {
+        for kind in [
+            UtilityWindowKind::Settings,
+            UtilityWindowKind::Import,
+            UtilityWindowKind::Onboarding,
+            UtilityWindowKind::PluginInspector,
+        ] {
+            assert_eq!(
+                utility_level(kind, NORMAL_LEVEL, true),
+                Some(FLOATING_LEVEL)
+            );
+            assert_eq!(utility_level(kind, FLOATING_LEVEL, true), None);
+            assert_eq!(
+                utility_level(kind, FLOATING_LEVEL, false),
+                Some(NORMAL_LEVEL)
+            );
+            assert_eq!(utility_level(kind, NORMAL_LEVEL, false), None);
+        }
+    }
+
+    #[test]
+    fn intro_and_any_utility_above_floating_keep_their_own_level() {
+        for floating in [true, false] {
+            assert_eq!(utility_level(UtilityWindowKind::Intro, 25, floating), None);
+            assert_eq!(
+                utility_level(UtilityWindowKind::Intro, NORMAL_LEVEL, floating),
+                None
+            );
+            assert_eq!(
+                utility_level(UtilityWindowKind::Settings, 25, floating),
+                None
+            );
+        }
     }
 }

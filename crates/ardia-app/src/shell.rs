@@ -136,6 +136,7 @@ fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
         if let Some(window) = coordinator.state_window_for_gpui(closed) {
             coordinator.unregister_gpui_window(window);
         }
+        crate::window_roles::restack_utilities(&coordinator, cx);
         if cx.windows().is_empty() {
             coordinator.effect(ShellEffect::WindowsRanOut);
         }
@@ -309,6 +310,7 @@ impl Shell {
                     let _ = handle.update(cx, |_, window, _| window.remove_window());
                 }
                 self.coordinator.unregister_gpui_window(window);
+                crate::window_roles::restack_utilities(&self.coordinator, cx);
             }
             ShellEffect::FocusWindow { window } => {
                 self.pending_focus = None;
@@ -692,6 +694,7 @@ impl Shell {
                     });
                     if let Some(floating) = flipped {
                         ardia_ui::sidebar::strip_drag::note_window_floating(&window, floating);
+                        crate::window_roles::restack_utilities(&self.coordinator, cx);
                     } else {
                         log::debug!("{window} has no native window to keep on top");
                     }
@@ -970,13 +973,23 @@ impl Shell {
         );
     }
 
+    fn hands_off_from_intro(&self, kind: UtilityWindowKind, cx: &App) -> bool {
+        kind == UtilityWindowKind::Onboarding
+            && self
+                .utility
+                .get(&UtilityWindowKind::Intro)
+                .is_some_and(|intro| cx.windows().contains(intro))
+    }
+
     fn show_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
         let background = self.coordinator.config().background;
+        let activates_app = !background && !self.hands_off_from_intro(kind, cx);
         if let Some(handle) = self.utility.get(&kind).copied() {
             let _ = handle.update(cx, |_, window, _| {
                 crate::window_roles::float_utility(window, kind)
             });
-            crate::window_roles::bring_app_forward(background, cx);
+            crate::window_roles::restack_utilities(&self.coordinator, cx);
+            crate::window_roles::bring_app_forward(activates_app, cx);
             if ardia_ui::bring_forward_utility(handle, !background, cx) {
                 return;
             }
@@ -1009,7 +1022,7 @@ impl Shell {
         }
         let handle = match opened {
             Ok(handle) => {
-                crate::window_roles::bring_app_forward(background, cx);
+                crate::window_roles::bring_app_forward(activates_app, cx);
                 let _ = handle.update(cx, |_, window, _| {
                     crate::window_roles::float_utility(window, kind);
                     let placed =
@@ -1050,6 +1063,7 @@ impl Shell {
                 }
             });
         }
+        crate::window_roles::restack_utilities(&self.coordinator, cx);
         self.utility.insert(kind, handle);
     }
 

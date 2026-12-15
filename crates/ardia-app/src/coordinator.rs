@@ -3205,6 +3205,10 @@ impl AppCoordinator {
         self.bridge.lock().gpui.get(window).copied()
     }
 
+    pub fn gpui_windows(&self) -> Vec<AnyWindowHandle> {
+        self.bridge.lock().gpui.values().copied().collect()
+    }
+
     pub fn cast_routes(&self) -> Vec<CastRoute> {
         self.bridge.lock().cast_routes.clone()
     }
