@@ -486,6 +486,46 @@ fn a_volume_drag_past_the_hover_players_edge_keeps_it_until_release(cx: &mut Tes
     )));
 }
 
+#[gpui::test]
+fn a_seek_drag_past_the_hover_players_edge_commits_before_dismissal(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    let browser = Browser::open(cx);
+    let tab = pinned_playing(&browser, cx, "https://video.example.com/watch", true);
+    rest(&browser, cx);
+    let player = open_hover_player(&browser, cx, &tab);
+    let seek = leaked(format!("{}:seek", key(&browser, &tab)));
+    let track = browser.bounds(cx, seek).expect("the seek bar");
+    let outside = point(player.right() + px(80.), track.center().y);
+    move_to(&browser, cx, track.center());
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(track.center(), gpui::MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_move(outside, gpui::MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    for _ in 0..10 {
+        tick(&browser, cx, 16);
+    }
+    assert!(browser.bounds(cx, "mini-player").is_some());
+
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(outside, gpui::MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    assert!(browser.host.calls().iter().any(|call| matches!(call,
+        HostCall::MediaAction {
+            tab: target,
+            action: crate::media::session::MediaAction::SeekTo(seconds),
+        } if target == &tab && *seconds == 240.0
+    )));
+    let mut waited = 0;
+    while browser.bounds(cx, "mini-player").is_some() {
+        tick(&browser, cx, 16);
+        waited += 16;
+        assert!(waited < 1500, "letting go off the card dismisses it");
+    }
+    assert!(!crate::media::mini_player::seek_dragging(seek));
+    assert!(!mini_held(&browser));
+}
+
 fn mini_held(browser: &Browser) -> bool {
     crate::media::volume::held_under(&format!("mini:{}", browser.window))
 }

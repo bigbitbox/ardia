@@ -237,7 +237,7 @@ pub(crate) fn refresh_after(
 }
 
 fn interrupt_state(window_key: &str) -> (bool, Option<LeaveHook>) {
-    crate::media::volume::release_under(&mini_owner(window_key));
+    release_mini(window_key);
     let had = with_state(window_key, |s| {
         let had = s.pending.is_some() || s.shown.is_some() || s.leaving.is_some();
         s.pending = None;
@@ -305,7 +305,7 @@ pub fn interrupt(window_key: &str, window: &mut Window, cx: &mut App) {
 }
 
 pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
-    crate::media::volume::release_under(&mini_owner(window_key));
+    release_mini(window_key);
     let key = window_key.to_owned();
     let now = crate::sidebar::motion_clock::now_in(cx);
     let still = crate::sidebar::motion_clock::still();
@@ -714,9 +714,17 @@ fn mini_owner(window_key: &str) -> String {
     format!("mini:{window_key}")
 }
 
+fn release_mini(window_key: &str) {
+    let owner = mini_owner(window_key);
+    crate::media::volume::release_under(&owner);
+    crate::media::mini_player::end_seeks_under(&owner);
+}
+
 fn mini_held(window_key: &str) -> bool {
+    let owner = mini_owner(window_key);
     with_state(window_key, |s| s.shown.is_some())
-        && crate::media::volume::held_under(&mini_owner(window_key))
+        && (crate::media::volume::held_under(&owner)
+            || crate::media::mini_player::seek_held_under(&owner))
 }
 
 fn card_hover(key: String, generation: u64) -> impl Fn(&bool, &mut Window, &mut App) {
@@ -998,7 +1006,7 @@ fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
         .then(|| crate::media::mini_player::hover_player(&surface, tab))
         .flatten();
     if mini.is_none() {
-        crate::media::volume::release_under(&mini_owner(key));
+        release_mini(key);
     }
     let own_surface = mini.or_else(|| crate::live::views::calendar_card(&surface, tab));
     let panel = card_container(

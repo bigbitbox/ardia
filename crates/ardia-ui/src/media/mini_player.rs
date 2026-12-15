@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ use crate::host::{HostCommand, UiHost};
 use crate::icon_picker::symbols::{SymbolWeight, symbol};
 use crate::media::marquee::marquee;
 use crate::media::session::{MediaAction, Session, format_time, transport_icons};
-use crate::media::volume::{PillLook, VolumePill, pill_openness, prune_pills};
+use crate::media::volume::{PillAction, PillLook, VolumePill, pill_openness, prune_pills};
 use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::render_favicon;
@@ -286,6 +287,27 @@ pub fn seek_dragging(key: &str) -> bool {
     seek_state(key).drag.is_some()
 }
 
+pub fn seek_held_under(owner: &str) -> bool {
+    let prefix = format!("{owner}:");
+    SEEKS.with(|s| {
+        s.borrow()
+            .iter()
+            .any(|(key, state)| key.starts_with(&prefix) && state.drag.is_some())
+    })
+}
+
+pub fn end_seeks_under(owner: &str) {
+    let prefix = format!("{owner}:");
+    SEEKS.with(|s| {
+        for (key, state) in s.borrow_mut().iter_mut() {
+            if key.starts_with(&prefix) {
+                state.drag = None;
+                state.dragged_tab = None;
+            }
+        }
+    });
+}
+
 fn fraction_at(bounds: Bounds<Pixels>, x: Pixels) -> f32 {
     let width = f32::from(bounds.size.width).max(1.0);
     ((f32::from(x) - f32::from(bounds.origin.x)) / width).clamp(0.0, 1.0)
@@ -306,6 +328,7 @@ fn seek_bar(
     session: &Session,
     tokens: MediaTokens,
     now: f64,
+    on_release: Option<Rc<PillAction>>,
 ) -> AnyElement {
     let state = seek_for_tab(&key, tab);
     let duration = session.now.duration.unwrap_or(0.0);
@@ -325,6 +348,7 @@ fn seek_bar(
     let commit_tab = tab.clone();
     div()
         .id(gpui::SharedString::from(format!("seek:{key}")))
+        .debug_selector(move || key)
         .relative()
         .flex_1()
         .h(px(height))
@@ -336,12 +360,19 @@ fn seek_bar(
                         return;
                     }
                     let move_key = drag_key.clone();
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                    let move_release = on_release.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
                             return;
                         }
                         if !event.dragging() {
+                            if !seek_dragging(&move_key) {
+                                return;
+                            }
                             end_seek(&move_key);
+                            if let Some(release) = &move_release {
+                                release(window, cx);
+                            }
                             window.refresh();
                             return;
                         }
@@ -356,7 +387,7 @@ fn seek_bar(
                     let up_key = drag_key.clone();
                     let host = Arc::clone(&commit_host);
                     let tab = commit_tab.clone();
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, _| {
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
                         if phase != gpui::DispatchPhase::Capture {
                             return;
                         }
@@ -370,6 +401,9 @@ fn seek_bar(
                             tab.clone(),
                             MediaAction::SeekTo(f64::from(p) * duration),
                         ));
+                        if let Some(release) = &on_release {
+                            release(window, cx);
+                        }
                         window.refresh();
                     });
                 },
@@ -462,6 +496,7 @@ pub fn time_bar(
     session: &Session,
     tokens: MediaTokens,
     total: bool,
+    on_release: Option<Rc<PillAction>>,
 ) -> AnyElement {
     let now = now_ms();
     let duration = session.now.duration;
@@ -481,7 +516,7 @@ pub fn time_bar(
         .child(tiny(format_time(shown)))
         .map(|this| match duration {
             Some(d) => this
-                .child(seek_bar(host, key, tab, session, tokens, now))
+                .child(seek_bar(host, key, tab, session, tokens, now, on_release))
                 .child(tiny(if total {
                     format_time(d)
                 } else {
@@ -624,9 +659,14 @@ fn pip_button(c: &Chrome, key: &str, tab: &TabId) -> AnyElement {
         .into_any_element()
 }
 
-fn volume_pill(c: &Chrome, key: &str, tab: &Tab, session: &Session) -> AnyElement {
+fn volume_pill(
+    c: &Chrome,
+    key: &str,
+    tab: &Tab,
+    session: &Session,
+    on_release: Rc<PillAction>,
+) -> AnyElement {
     let tokens = media_tokens(c);
-    let window_key = c.window.id.as_str().to_owned();
     let focus_key = key.to_owned();
     let hold_window = c.window.id.as_str().to_owned();
     let hold_tab = tab.id.clone();
@@ -659,16 +699,7 @@ fn volume_pill(c: &Chrome, key: &str, tab: &Tab, session: &Session) -> AnyElemen
                 crate::sidebar::hover_card::shown_tab(&hold_window).as_ref() == Some(&hold_tab);
             crate::media::volume::note_focus(&focus_key, focused && shown)
         }),
-        on_release: Some(std::rc::Rc::new(
-            move |window: &mut Window, cx: &mut App| {
-                if !crate::sidebar::hover_card::pointer_on_card(
-                    &window_key,
-                    window.mouse_position(),
-                ) {
-                    crate::sidebar::hover_card::dismiss(&window_key, window, cx);
-                }
-            },
-        )),
+        on_release: Some(on_release),
     }
     .into_any_element()
 }
@@ -711,6 +742,12 @@ pub fn mini_player(
     let pill_room = if video { SMALL_BUTTON + SEEK_GAP } else { 0.0 };
     prune_pills(&format!("mini:{}", c.window.id), |id| {
         c.state.tab(id.as_str()).is_some() && c.host.media_session(id).is_some()
+    });
+    let window_key = c.window.id.as_str().to_owned();
+    let on_release: Rc<PillAction> = Rc::new(move |window, cx| {
+        if !crate::sidebar::hover_card::pointer_on_card(&window_key, window.mouse_position()) {
+            crate::sidebar::hover_card::dismiss(&window_key, window, cx);
+        }
     });
     let open = pill_openness(&key, &tab.id, motion_clock::now());
     let act = |action: MediaAction| {
@@ -864,6 +901,7 @@ pub fn mini_player(
                                 &session,
                                 tokens,
                                 false,
+                                Some(on_release.clone()),
                             )),
                     )
                     .when(video, |this| this.child(pip_button(c, &key, &tab.id)))
@@ -875,7 +913,7 @@ pub fn mini_player(
                                 .right(px(pill_room))
                                 .top_0()
                                 .h(px(SMALL_BUTTON))
-                                .child(volume_pill(c, &key, tab, &session)),
+                                .child(volume_pill(c, &key, tab, &session, on_release)),
                         )
                     }),
             )
