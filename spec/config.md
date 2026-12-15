@@ -85,9 +85,10 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
   so a change takes effect after Ardia quits and reopens.
 - `openLinksInApps` (`true`, synced) is Settings › Tabs › Links › Open links in installed apps. A link that matches a
   site you installed as an app (same origin and profile, the same match as Open in App) opens in that app's window
-  instead of a tab: links from other apps when Ardia is the default browser, and a plain click on a link that would
-  open a new tab or window. Typed or pasted addresses, ⌘-clicks, middle clicks, private windows, WebKit tabs and
-  links already inside the app's own window keep opening as before. `false` turns it off everywhere.
+  instead of a tab: links from other apps when Ardia is the default browser, and a plain mouse click on a page link
+  that opens a new foreground tab. Typed or pasted addresses, links opened from the keyboard or by a page script,
+  links that open a new window, ⌘-clicks, middle clicks, private windows, WebKit tabs and links already inside the
+  app's own window keep opening as before. `false` turns it off everywhere.
 - `launchActions` is a list of up to 20 Ardia command ids (`"newTab"`, or `"selectTab:2"` for a variant) that the app
   runs itself, once per launch, after the session is restored and the first window is up, in the focused window: no
   CLI control and no LaunchAgent needed. `"launchActions": ["newTab"]` keeps your tabs and lands on a new tab.
