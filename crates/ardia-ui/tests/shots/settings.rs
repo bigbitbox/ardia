@@ -61,6 +61,7 @@ pub(super) fn shoot_the_auto_hide_tabs_row_in_settings() {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn shoot_the_open_links_in_apps_row_in_settings() {
     for dark in [false, true] {
         let mut shot = Shot::settings(

@@ -89,7 +89,7 @@ impl AppCoordinator {
         profile: &ardia_state::ProfileId,
         url: &str,
     ) -> Option<InstalledApp> {
-        if !cfg!(target_os = "macos") || self.config.scratch {
+        if !cfg!(target_os = "macos") || self.config.background {
             return None;
         }
         let state = self.store.snapshot();
