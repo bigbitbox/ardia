@@ -177,7 +177,7 @@ impl PendingLink {
 
 const LINK_URL_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
-fn is_blank_link(url: &str) -> bool {
+pub(crate) fn is_blank_link(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
 }
 
@@ -2736,9 +2736,15 @@ impl AppCoordinator {
         info.url = rewrite.clone().unwrap_or_else(|| original.clone());
         let page_route = opener_is_showing
             .then(|| self.page_link_route(tab, window, opener.as_ref(), disposition, &original));
+        let profile = pending.profile.clone().or_else(|| {
+            state
+                .tab(pending.opener.as_str())
+                .map(|t| t.profile_id.clone())
+        });
         let link = crate::new_tab_links::ClickedLink {
             window: window.clone(),
             opener,
+            profile,
             opener_is_current,
             disposition: disposition.to_owned(),
             page_route,

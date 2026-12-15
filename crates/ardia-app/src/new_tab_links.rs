@@ -6,7 +6,7 @@ use ardia_state::actions::Action;
 use ardia_state::actions::PageUpdate;
 use ardia_state::settings::{NewTabLinksOpenIn, PeekModifier};
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, TabId, WindowId};
+use ardia_state::{BrowserState, ProfileId, TabId, WindowId};
 use ardia_telemetry::Consent;
 use ardia_ui::{HostCommand, UiHost};
 
@@ -38,6 +38,7 @@ impl AppCoordinator {
 struct PageLink<'a> {
     window: &'a WindowId,
     opener: Option<&'a TabId>,
+    profile: Option<&'a ProfileId>,
     disposition: &'a str,
     url: &'a str,
     rewrite: Option<&'a str>,
@@ -47,6 +48,7 @@ struct PageLink<'a> {
 pub(crate) struct ClickedLink {
     pub(crate) window: WindowId,
     pub(crate) opener: Option<TabId>,
+    pub(crate) profile: Option<ProfileId>,
     pub(crate) opener_is_current: bool,
     pub(crate) disposition: String,
     pub(crate) page_route: Option<LinkRoute>,
@@ -60,6 +62,24 @@ pub enum LinkRoute {
     Peek,
     LittleArdia,
     InPlace,
+}
+
+fn refreshed_after_launch(
+    first: TabInfo,
+    mut link: ClickedLink,
+    fresh: TabInfo,
+) -> (TabInfo, ClickedLink) {
+    if crate::events_pump::is_blank_link(&fresh.url) {
+        return (first, link);
+    }
+    let url = match &link.rewrite {
+        Some(target) => target.clone(),
+        None => {
+            link.original = fresh.url.clone();
+            fresh.url.clone()
+        }
+    };
+    (TabInfo { url, ..fresh }, link)
 }
 
 pub fn click_keys(mouse: &MouseUp, now: Instant, test_hooks: bool) -> Option<u8> {
@@ -160,6 +180,7 @@ impl AppCoordinator {
         let link = PageLink {
             window,
             opener,
+            profile: None,
             disposition,
             url,
             rewrite,
@@ -203,6 +224,7 @@ impl AppCoordinator {
         let PageLink {
             window,
             opener,
+            profile,
             disposition,
             url,
             rewrite,
@@ -261,7 +283,9 @@ impl AppCoordinator {
                 true
             }
             LinkRoute::LittleArdia => {
-                let profile = state.tab(opener.as_str()).map(|t| t.profile_id.clone());
+                let profile = profile
+                    .cloned()
+                    .or_else(|| state.tab(opener.as_str()).map(|t| t.profile_id.clone()));
                 let opened = self.store().dispatch(Action::OpenWindow {
                     kind: WindowKind::LittleArdia,
                     profile,
@@ -332,6 +356,14 @@ impl AppCoordinator {
         if self.link_tab_gone(tab, &link.window) {
             return;
         }
+        let Some(fresh) = self
+            .engine()
+            .and_then(|engine| engine.tab_info(tab).ok())
+            .filter(|fresh| !fresh.closed)
+        else {
+            return;
+        };
+        let (info, link) = refreshed_after_launch(info, link, fresh);
         let state = self.store().snapshot();
         if let Some(profile) = &pending.profile
             && !state.profiles.contains_key(profile)
@@ -355,6 +387,7 @@ impl AppCoordinator {
         let page_link = PageLink {
             window: &link.window,
             opener: link.opener.as_ref(),
+            profile: link.profile.as_ref(),
             disposition: &link.disposition,
             url: &link.original,
             rewrite: link.rewrite.as_deref(),
