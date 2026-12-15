@@ -447,7 +447,7 @@ pub struct Bridge {
     pub(crate) stray_rewrites: HashMap<EngineTabId, crate::new_tab_links::StrayRewrite>,
     pub(crate) link_notes: HashMap<EngineTabId, crate::link_clicks::LinkNotes>,
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
-    pub(crate) link_clicks: HashMap<EngineTabId, bool>,
+    pub(crate) link_clicks: HashMap<EngineTabId, crate::link_clicks::LinkClick>,
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) new_tab_offers: HashSet<EngineTabId>,
