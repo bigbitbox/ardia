@@ -337,12 +337,7 @@ impl LittleArdiaWindowView {
             .look
             .refresh(&self.state, self.window_id.as_str(), window.appearance())
         {
-            if self.panel.is_open() {
-                let style = crate::omnibox::view::field_style(&self.look, self.panel.variant);
-                self.panel
-                    .input
-                    .update(cx, |input, cx| input.set_style(style, cx));
-            }
+            self.sync_input_styles(cx);
             self.backdrop.aim(
                 self.look.backdrop(crate::window::looks_active(window)),
                 false,

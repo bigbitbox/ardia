@@ -327,6 +327,45 @@ fn copy_link_button_in_little_ardia_copies_the_clean_link_and_toasts(cx: &mut Te
 }
 
 #[gpui::test]
+fn little_ardia_find_fields_follow_appearance_changes(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let set_appearance = |appearance: &str| {
+        host.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("appearance", appearance),
+            from_sync: false,
+        });
+    };
+    set_appearance("dark");
+    let (handle, _) = little_ardia(cx, &host, false);
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-f"));
+    cx.run_until_parked();
+    let check_fields = |cx: &mut TestAppContext, dark: bool| {
+        handle
+            .read_with(cx, |view, cx| {
+                let tab = view.state.active_tab(view.window_id.as_str()).expect("tab");
+                assert!(tab.live.find.open);
+                assert_eq!(view.look.dark, dark);
+                let expected = crate::primitives::text_input::InputStyle::command(
+                    &view.look,
+                    ardia_theme::FieldSurface::PopoverField,
+                    crate::content::find_bar::find_font(),
+                );
+                for field in [&view.find.input, &view.find.replace] {
+                    let style = field.read(cx).style();
+                    assert_eq!(style.text, expected.text);
+                    assert_eq!(style.placeholder, expected.placeholder);
+                }
+                expected.text
+            })
+            .expect("open")
+    };
+    let dark_text = check_fields(cx, true);
+    set_appearance("light");
+    cx.run_until_parked();
+    assert_ne!(check_fields(cx, false), dark_text);
+}
+
+#[gpui::test]
 fn a_little_ardia_toast_sits_below_an_open_find_bar(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     let (handle, _) = little_ardia(cx, &host, false);

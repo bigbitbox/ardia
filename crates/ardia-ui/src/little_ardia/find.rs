@@ -122,6 +122,22 @@ impl LittleArdiaWindowView {
             .update(cx, |input, cx| input.reset_text(draft, cx));
     }
 
+    pub(super) fn sync_input_styles(&mut self, cx: &mut Context<Self>) {
+        if self.panel.is_open() {
+            let style = crate::omnibox::view::field_style(&self.look, self.panel.variant);
+            self.panel
+                .input
+                .update(cx, |input, cx| input.set_style(style, cx));
+        }
+        let style = self.find_style();
+        self.find
+            .input
+            .update(cx, |input, cx| input.set_style(style, cx));
+        self.find
+            .replace
+            .update(cx, |input, cx| input.set_style(style, cx));
+    }
+
     fn find_style(&self) -> InputStyle {
         InputStyle::command(&self.look, FieldSurface::PopoverField, find_font())
     }
