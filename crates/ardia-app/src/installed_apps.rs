@@ -155,7 +155,13 @@ impl AppCoordinator {
         link: &crate::new_tab_links::ClickedLink,
     ) -> bool {
         let state = self.store.snapshot();
-        if !matches!(pending.disposition.as_str(), "foreground_tab" | "window") {
+        let keys = crate::new_tab_links::click_keys(
+            &crate::peek_links::last_mouse_up(),
+            self.clock_now(),
+            crate::peek_links::peek_test_hooks(),
+        )
+        .filter(|_| self.opened_by_click(tab, &pending.disposition));
+        if pending.disposition != "foreground_tab" || keys != Some(0) {
             return false;
         }
         let Some(listed) = state.tab(pending.opener.as_str()) else {
