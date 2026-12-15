@@ -42,6 +42,7 @@ struct PageLink<'a> {
     disposition: &'a str,
     url: &'a str,
     rewrite: Option<&'a str>,
+    late: Option<(&'a TabInfo, u64)>,
 }
 
 #[derive(Clone)]
@@ -54,6 +55,9 @@ pub(crate) struct ClickedLink {
     pub(crate) page_route: Option<LinkRoute>,
     pub(crate) original: String,
     pub(crate) rewrite: Option<String>,
+    pub(crate) keys: Option<u8>,
+    pub(crate) mouse_seq: u64,
+    pub(crate) peek: Option<TabId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +180,8 @@ impl AppCoordinator {
         url: &str,
         rewrite: Option<&str>,
     ) -> bool {
-        let route = self.page_link_route(engine_tab, window, opener, disposition, url);
+        let keys = self.page_link_keys(engine_tab, disposition);
+        let route = self.page_link_route(window, opener, disposition, url, keys);
         let link = PageLink {
             window,
             opener,
@@ -184,24 +189,28 @@ impl AppCoordinator {
             disposition,
             url,
             rewrite,
+            late: None,
         };
         self.open_page_link_route(engine_tab, route, link)
     }
 
-    pub(crate) fn page_link_route(
-        &self,
-        engine_tab: EngineTabId,
-        window: &WindowId,
-        opener: Option<&TabId>,
-        disposition: &str,
-        url: &str,
-    ) -> LinkRoute {
-        let keys = click_keys(
+    pub(crate) fn page_link_keys(&self, engine_tab: EngineTabId, disposition: &str) -> Option<u8> {
+        click_keys(
             &crate::peek_links::last_mouse_up(),
             self.clock_now(),
             crate::peek_links::peek_test_hooks(),
         )
-        .filter(|_| self.opened_by_click(engine_tab, disposition));
+        .filter(|_| self.opened_by_click(engine_tab, disposition))
+    }
+
+    pub(crate) fn page_link_route(
+        &self,
+        window: &WindowId,
+        opener: Option<&TabId>,
+        disposition: &str,
+        url: &str,
+        keys: Option<u8>,
+    ) -> LinkRoute {
         if opener.is_none() {
             return LinkRoute::Tab;
         }
@@ -228,6 +237,7 @@ impl AppCoordinator {
             disposition,
             url,
             rewrite,
+            late,
         } = link;
         let state = self.store().snapshot();
         let Some(opener) = opener else {
@@ -248,10 +258,24 @@ impl AppCoordinator {
                         if disposition == "window" {
                             ardia_telemetry::counts::count("shift_click_window_peeks");
                         }
-                        crate::peek_links::spend_mouse_up();
+                        if late.is_none_or(|(_, seq)| crate::peek_links::last_mouse_up().seq == seq)
+                        {
+                            crate::peek_links::spend_mouse_up();
+                        }
                         self.bind_tab(&peek, engine_tab, window);
                         self.note_page_made_tab(&peek, ardia_state::model::PageEngine::Chromium);
                         self.arrived_on_first_page(&peek, url);
+                        if let Some((info, _)) = late {
+                            self.dispatch_quietly(Action::UpdatePage {
+                                tab: peek,
+                                update: PageUpdate {
+                                    title: (rewrite.is_none() && !info.title.is_empty())
+                                        .then(|| info.title.clone()),
+                                    loading: Some(rewrite.is_some() || info.loading),
+                                    ..PageUpdate::default()
+                                },
+                            });
+                        }
                         true
                     }
                     None => false,
@@ -363,8 +387,39 @@ impl AppCoordinator {
         else {
             return;
         };
-        let (info, link) = refreshed_after_launch(info, link, fresh);
+        let latest = fresh.url.clone();
+        let (info, mut link) = refreshed_after_launch(info, link, fresh);
         let state = self.store().snapshot();
+        if link.page_route.is_some() {
+            let latest = if crate::events_pump::is_blank_link(&latest) {
+                &link.original
+            } else {
+                &latest
+            };
+            let mut disposition =
+                crate::events_pump::behind_if_blocked(&pending.disposition, latest).to_owned();
+            let route = |disposition: &str| {
+                self.page_link_route(
+                    &link.window,
+                    link.opener.as_ref(),
+                    disposition,
+                    &link.original,
+                    link.keys,
+                )
+            };
+            let mut route_now = route(&disposition);
+            let peek_now = state
+                .window(link.window.as_str())
+                .and_then(|window| window.peek.as_ref())
+                .map(|peek| &peek.tab_id);
+            if route_now == LinkRoute::Peek && peek_now.is_some() && peek_now != link.peek.as_ref()
+            {
+                disposition = "background_tab".to_owned();
+                route_now = route(&disposition);
+            }
+            link.page_route = Some(route_now);
+            link.disposition = disposition;
+        }
         if let Some(profile) = &pending.profile
             && !state.profiles.contains_key(profile)
         {
@@ -374,7 +429,7 @@ impl AppCoordinator {
             }
             return;
         }
-        self.place_link_tab(tab, pending, info, link);
+        self.place_link_tab(tab, pending, info, link, true);
     }
 
     pub(crate) fn place_link_tab(
@@ -383,6 +438,7 @@ impl AppCoordinator {
         pending: PendingLink,
         info: TabInfo,
         link: ClickedLink,
+        late: bool,
     ) {
         let page_link = PageLink {
             window: &link.window,
@@ -391,6 +447,7 @@ impl AppCoordinator {
             disposition: &link.disposition,
             url: &link.original,
             rewrite: link.rewrite.as_deref(),
+            late: late.then_some((&info, link.mouse_seq)),
         };
         if let Some(route) = link.page_route
             && self.open_page_link_route(tab, route, page_link)

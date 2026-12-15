@@ -235,7 +235,7 @@ impl LinkNotes {
         let found = self
             .notes
             .iter()
-            .position(|n| urls.contains(&n.url.as_str()))?;
+            .rposition(|n| urls.contains(&n.url.as_str()))?;
         self.notes.remove(found).map(Note::into_click)
     }
 
@@ -252,7 +252,10 @@ impl LinkNotes {
         if now.saturating_duration_since(newest.at) > HIDDEN_NOTE_LIFETIME {
             return None;
         }
-        self.notes.pop_back().map(Note::into_click)
+        self.notes.pop_back().map(|note| NotedClick {
+            url: note.url,
+            mouse: false,
+        })
     }
 
     pub fn is_empty(&self) -> bool {

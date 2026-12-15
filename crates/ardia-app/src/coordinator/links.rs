@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 
 use ardia_state::TabId;
 use ardia_state::actions::{Action, ActionError, PageUpdate};
+use ardia_state::air_traffic::OpenAs;
 use ardia_state::windows::WindowKind;
 
 use super::{AppCoordinator, ShellEffect};
@@ -202,18 +203,20 @@ impl AppCoordinator {
         front_incognito: Option<crate::links::FrontIncognito>,
     ) {
         let state = self.store.snapshot();
+        let decision = state.route_link(&url, &source);
         if matches!(
-            state.route_link(&url, &source).by,
+            decision.by,
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
             let plan = plan_link(&state, &url, &source, batch, None);
-            return self.settle_planned_link(url, plan, batch, return_to);
+            let windowed = decision.open == OpenAs::Window;
+            return self.settle_planned_link(url, plan, batch, return_to, windowed);
         }
         let routed_source = source.clone();
         let link = url.clone();
         self.decide_link_then(link, routed_source, move |me, verdict| {
             let state = me.store.snapshot();
-            let plan = match verdict {
+            let (plan, windowed) = match verdict {
                 Some(crate::control_decide::LinkVerdict::Drop) => {
                     return me.settle_link(batch, None);
                 }
@@ -221,12 +224,16 @@ impl AppCoordinator {
                     profile,
                     open,
                     window,
-                }) => {
-                    crate::control_decide::plan_routed(&state, profile, open, window, &url, batch)
-                }
-                None => plan_link(&state, &url, &source, batch, front_incognito.as_ref()),
+                }) => (
+                    crate::control_decide::plan_routed(&state, profile, open, window, &url, batch),
+                    open == Some(OpenAs::Window),
+                ),
+                None => (
+                    plan_link(&state, &url, &source, batch, front_incognito.as_ref()),
+                    state.route_link(&url, &source).open == OpenAs::Window,
+                ),
             };
-            me.settle_planned_link(url, plan, batch, return_to);
+            me.settle_planned_link(url, plan, batch, return_to, windowed);
         });
     }
 
@@ -236,12 +243,13 @@ impl AppCoordinator {
         plan: LinkPlan,
         batch: Batch,
         return_to: Option<crate::little_handoff::LinkReturn>,
+        windowed: bool,
     ) {
         self.settle_link(
             batch,
             Some(Box::new(
                 move |me: &AppCoordinator, opened: &crate::links::BatchOpened| {
-                    me.open_planned_link(url, plan, batch, return_to, opened, false)
+                    me.open_planned_link(url, plan, batch, return_to, opened, windowed)
                 },
             )),
         );

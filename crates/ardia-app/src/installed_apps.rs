@@ -155,7 +155,7 @@ impl AppCoordinator {
         link: &crate::new_tab_links::ClickedLink,
     ) -> bool {
         let state = self.store.snapshot();
-        if pending.disposition != "foreground_tab" || !self.opened_by_plain_mouse_click(tab) {
+        if link.disposition != "foreground_tab" || !self.opened_by_plain_mouse_click(tab) {
             return false;
         }
         let Some(listed) = state.tab(pending.opener.as_str()) else {
@@ -272,11 +272,14 @@ impl AppCoordinator {
         if self.resolve_profile(profile).is_none() {
             let mut bridge = self.bridge.lock();
             if bridge.profile_waits.contains_key(profile) {
+                let token = crate::counted::token();
                 bridge
                     .profile_load_waiters
                     .entry(profile.clone())
                     .or_default()
-                    .push(loaded);
+                    .push(Box::new(move |me: &AppCoordinator| {
+                        ardia_telemetry::counts::counting_under(token, || loaded(me))
+                    }));
                 return;
             }
         }

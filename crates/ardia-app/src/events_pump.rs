@@ -208,7 +208,7 @@ fn opened_behind(disposition: &str) -> bool {
     matches!(disposition, "background_tab" | "background")
 }
 
-fn behind_if_blocked<'a>(disposition: &'a str, url: &str) -> &'a str {
+pub(crate) fn behind_if_blocked<'a>(disposition: &'a str, url: &str) -> &'a str {
     if crate::content_blocker::opens_behind(disposition, url) {
         ardia_telemetry::counts::count("content_blocker_pages_behind");
         "background_tab"
@@ -2734,8 +2734,9 @@ impl AppCoordinator {
         };
         let original = std::mem::take(&mut info.url);
         info.url = rewrite.clone().unwrap_or_else(|| original.clone());
+        let keys = self.page_link_keys(tab, disposition);
         let page_route = opener_is_showing
-            .then(|| self.page_link_route(tab, window, opener.as_ref(), disposition, &original));
+            .then(|| self.page_link_route(window, opener.as_ref(), disposition, &original, keys));
         let profile = pending.profile.clone().or_else(|| {
             state
                 .tab(pending.opener.as_str())
@@ -2750,11 +2751,17 @@ impl AppCoordinator {
             page_route,
             original,
             rewrite,
+            keys,
+            mouse_seq: crate::peek_links::last_mouse_up().seq,
+            peek: state
+                .window(window.as_str())
+                .and_then(|w| w.peek.as_ref())
+                .map(|peek| peek.tab_id.clone()),
         };
         if self.capture_link_in_installed_app(tab, &pending, &info, &link) {
             return;
         }
-        self.place_link_tab(tab, pending, info, link);
+        self.place_link_tab(tab, pending, info, link, false);
     }
 
     pub(crate) fn bind_listed_tab(
