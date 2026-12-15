@@ -83,12 +83,12 @@ Ardia never creates the folder. `ardia config init` does, or the user does.
 - `middleClickAutoscroll` (`false`) turns on Chromium's middle-click autoscroll on the Mac, as Chrome has on Windows
   and Linux: press the middle button on a page, then move the pointer to scroll. The engine reads it only at launch,
   so a change takes effect after Ardia quits and reopens.
-- `openLinksInApps` (`true`, synced) is Settings › Tabs › Links › Open links in installed apps. A link that matches a
-  site you installed as an app (same origin and profile, the same match as Open in App) opens in that app's window
-  instead of a tab: links from other apps when Ardia is the default browser, and a plain mouse click on a page link
-  that opens a new foreground tab. Typed or pasted addresses, links opened from the keyboard or by a page script,
-  links that open a new window, ⌘-clicks, middle clicks, private windows, WebKit tabs and links already inside the
-  app's own window keep opening as before. `false` turns it off everywhere.
+- On macOS, `openLinksInApps` (`true`, synced) is Settings › Tabs › Links › Open links in installed apps.
+  Ardia opens links in an installed app when the origin and profile match, just like Open in App. This applies
+  to links from other apps when Ardia is the default browser and plain mouse clicks on `_blank` links that
+  open a foreground tab. An explicit request for a new browser window takes precedence.
+  Typed or pasted addresses, keyboard and scripted opens, named targets, ⌘-clicks, middle clicks, private
+  windows, WebKit tabs and links inside the app's own window keep opening as before. Set it to `false` to turn it off.
 - `launchActions` is a list of up to 20 Ardia command ids (`"newTab"`, or `"selectTab:2"` for a variant) that the app
   runs itself, once per launch, after the session is restored and the first window is up, in the focused window: no
   CLI control and no LaunchAgent needed. `"launchActions": ["newTab"]` keeps your tabs and lands on a new tab.

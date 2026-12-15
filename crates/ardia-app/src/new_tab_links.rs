@@ -55,7 +55,6 @@ pub(crate) struct ClickedLink {
     pub(crate) page_route: Option<LinkRoute>,
     pub(crate) original: String,
     pub(crate) rewrite: Option<String>,
-    pub(crate) keys: Option<u8>,
     pub(crate) mouse_seq: u64,
     pub(crate) peek: Option<TabId>,
 }
@@ -180,8 +179,7 @@ impl AppCoordinator {
         url: &str,
         rewrite: Option<&str>,
     ) -> bool {
-        let keys = self.page_link_keys(engine_tab, disposition);
-        let route = self.page_link_route(window, opener, disposition, url, keys);
+        let route = self.page_link_route(engine_tab, window, opener, disposition, url);
         let link = PageLink {
             window,
             opener,
@@ -194,23 +192,20 @@ impl AppCoordinator {
         self.open_page_link_route(engine_tab, route, link)
     }
 
-    pub(crate) fn page_link_keys(&self, engine_tab: EngineTabId, disposition: &str) -> Option<u8> {
-        click_keys(
-            &crate::peek_links::last_mouse_up(),
-            self.clock_now(),
-            crate::peek_links::peek_test_hooks(),
-        )
-        .filter(|_| self.opened_by_click(engine_tab, disposition))
-    }
-
     pub(crate) fn page_link_route(
         &self,
+        engine_tab: EngineTabId,
         window: &WindowId,
         opener: Option<&TabId>,
         disposition: &str,
         url: &str,
-        keys: Option<u8>,
     ) -> LinkRoute {
+        let keys = click_keys(
+            &crate::peek_links::last_mouse_up(),
+            self.clock_now(),
+            crate::peek_links::peek_test_hooks(),
+        )
+        .filter(|_| self.opened_by_click(engine_tab, disposition));
         if opener.is_none() {
             return LinkRoute::Tab;
         }
@@ -387,38 +382,18 @@ impl AppCoordinator {
         else {
             return;
         };
-        let latest = fresh.url.clone();
+        let blocked = crate::events_pump::behind_if_blocked(&link.disposition, &fresh.url)
+            == "background_tab";
         let (info, mut link) = refreshed_after_launch(info, link, fresh);
         let state = self.store().snapshot();
-        if link.page_route.is_some() {
-            let latest = if crate::events_pump::is_blank_link(&latest) {
-                &link.original
-            } else {
-                &latest
-            };
-            let mut disposition =
-                crate::events_pump::behind_if_blocked(&pending.disposition, latest).to_owned();
-            let route = |disposition: &str| {
-                self.page_link_route(
-                    &link.window,
-                    link.opener.as_ref(),
-                    disposition,
-                    &link.original,
-                    link.keys,
-                )
-            };
-            let mut route_now = route(&disposition);
-            let peek_now = state
+        let newer_peek = link.page_route == Some(LinkRoute::Peek)
+            && state
                 .window(link.window.as_str())
                 .and_then(|window| window.peek.as_ref())
-                .map(|peek| &peek.tab_id);
-            if route_now == LinkRoute::Peek && peek_now.is_some() && peek_now != link.peek.as_ref()
-            {
-                disposition = "background_tab".to_owned();
-                route_now = route(&disposition);
-            }
-            link.page_route = Some(route_now);
-            link.disposition = disposition;
+                .is_some_and(|peek| Some(&peek.tab_id) != link.peek.as_ref());
+        if blocked || newer_peek {
+            link.disposition = "background_tab".to_owned();
+            link.page_route = None;
         }
         if let Some(profile) = &pending.profile
             && !state.profiles.contains_key(profile)
