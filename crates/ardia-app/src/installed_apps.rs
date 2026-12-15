@@ -108,12 +108,11 @@ impl AppCoordinator {
         installed_app_matching(&folder, url, Instant::now())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn capture_external_link(
         &self,
         url: &str,
         plan: &crate::links::LinkPlan,
-        batch_index: usize,
+        batch: crate::links::Batch,
         return_to: &Option<crate::little_handoff::LinkReturn>,
         opened: &crate::links::BatchOpened,
     ) -> bool {
@@ -129,17 +128,23 @@ impl AppCoordinator {
             let (url, plan) = (url.to_owned(), plan.clone());
             let (return_to, opened) = (return_to.clone(), opened.clone());
             move |me: &AppCoordinator| {
-                me.open_planned_link(url, plan, batch_index, return_to, &opened, true)
+                me.open_planned_link(url, plan, batch, return_to, &opened, true);
+                me.release_link_batch(batch, true);
             }
         };
-        self.open_link_in_installed_app(
+        self.hold_link_batch(batch);
+        let launching = self.open_link_in_installed_app(
             url,
             &app,
             &profile,
             "external_links_opened_in_apps",
-            |_| {},
+            move |me| me.release_link_batch(batch, true),
             fallback,
-        )
+        );
+        if !launching {
+            self.release_link_batch(batch, false);
+        }
+        launching
     }
 
     pub(crate) fn capture_link_in_installed_app(
@@ -147,6 +152,7 @@ impl AppCoordinator {
         tab: ardia_engine::EngineTabId,
         pending: &crate::events_pump::PendingLink,
         info: &ardia_engine::TabInfo,
+        link: &crate::new_tab_links::ClickedLink,
     ) -> bool {
         let state = self.store.snapshot();
         if !matches!(pending.disposition.as_str(), "foreground_tab" | "window") {
@@ -179,8 +185,8 @@ impl AppCoordinator {
             return false;
         };
         let fallback = {
-            let (pending, info) = (pending.clone(), info.clone());
-            move |me: &AppCoordinator| me.list_link_tab(tab, pending, info, None, true)
+            let (pending, info, link) = (pending.clone(), info.clone(), link.clone());
+            move |me: &AppCoordinator| me.place_link_tab_late(tab, pending, info, link)
         };
         let succeeded = move |me: &AppCoordinator| {
             me.bridge.lock().closing_tabs.insert(tab);
@@ -210,36 +216,95 @@ impl AppCoordinator {
         let Some(app_id) = app.app_id.clone() else {
             return false;
         };
-        let Some(dir) = self.service_profile_dir(profile) else {
+        if self.engine().is_none() || !self.store.snapshot().profiles.contains_key(profile) {
             return false;
+        }
+        let launch = AppLaunch {
+            app_id,
+            url: url.to_owned(),
+            counted_as,
+            succeeded: Box::new(succeeded),
+            fallback: Box::new(fallback),
         };
-        let Some(engine) = self.engine() else {
-            return false;
+        let wanted = profile.clone();
+        self.when_profile_loaded(
+            profile,
+            Box::new(move |me: &AppCoordinator| me.launch_in_installed_app(&wanted, launch)),
+        );
+        true
+    }
+
+    fn launch_in_installed_app(&self, profile: &ardia_state::ProfileId, launch: AppLaunch) {
+        let (Some(dir), Some(engine)) = (self.service_profile_dir(profile), self.engine()) else {
+            log::debug!("{profile} isn't loaded, so a link stays out of its installed app");
+            return (launch.fallback)(self);
         };
-        let url = url.to_owned();
         let me = self.weak();
         self.spawn(async move {
-            match ardia_engine::Services::new(engine.as_ref(), &dir)
+            let AppLaunch {
+                app_id,
+                url,
+                counted_as,
+                succeeded,
+                fallback,
+            } = launch;
+            let launched = ardia_engine::Services::new(engine.as_ref(), &dir)
                 .web_apps()
                 .launch(&app_id, &url)
-                .await
-            {
+                .await;
+            let Some(me) = me.upgrade() else {
+                return;
+            };
+            match launched {
                 Ok(_) => {
                     ardia_telemetry::counts::count(counted_as);
-                    if let Some(me) = me.upgrade() {
-                        succeeded(&me);
-                    }
+                    succeeded(&me);
                 }
                 Err(problem) => {
                     log::debug!("{url} didn't open in an installed app: {problem}");
-                    if let Some(me) = me.upgrade() {
-                        fallback(&me);
-                    }
+                    fallback(&me);
                 }
             }
         });
-        true
     }
+
+    pub(crate) fn when_profile_loaded(&self, profile: &ardia_state::ProfileId, loaded: Deferred) {
+        if self.resolve_profile(profile).is_none() {
+            let mut bridge = self.bridge.lock();
+            if bridge.profile_waits.contains_key(profile) {
+                bridge
+                    .profile_load_waiters
+                    .entry(profile.clone())
+                    .or_default()
+                    .push(loaded);
+                return;
+            }
+        }
+        loaded(self);
+    }
+
+    pub(crate) fn wake_profile_load_waiters(&self, profile: &ardia_state::ProfileId) {
+        let waiters = {
+            let mut bridge = self.bridge.lock();
+            if bridge.profile_waits.contains_key(profile) {
+                return;
+            }
+            bridge.profile_load_waiters.remove(profile)
+        };
+        for loaded in waiters.into_iter().flatten() {
+            loaded(self);
+        }
+    }
+}
+
+pub(crate) type Deferred = Box<dyn FnOnce(&AppCoordinator) + Send>;
+
+struct AppLaunch {
+    app_id: String,
+    url: String,
+    counted_as: &'static str,
+    succeeded: Deferred,
+    fallback: Deferred,
 }
 
 pub(crate) fn installed_app_matching(
@@ -1057,6 +1122,49 @@ mod tests {
             fell_back.load(std::sync::atomic::Ordering::SeqCst),
             "a failed launch must run the fallback"
         );
+    }
+
+    #[test]
+    fn a_launch_for_a_loading_profile_waits_until_the_load_settles() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_ui::mock::fresh_state(),
+            ardia_state::ids::IdGen::with_launch("installed-apps-profile-wait"),
+        ));
+        let mock: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(
+            store,
+            mock,
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        app.start();
+        let work = app
+            .dispatch_action(ardia_state::actions::Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        assert!(app.engine_profile(&work).is_none(), "Work isn't loaded yet");
+        app.bridge.lock().profile_waits.insert(work.clone(), 1);
+        let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let marked = ran.clone();
+        app.when_profile_loaded(
+            &work,
+            Box::new(move |_: &AppCoordinator| {
+                marked.store(true, std::sync::atomic::Ordering::SeqCst)
+            }),
+        );
+        let ran_now = || ran.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(!ran_now(), "the launch waits for Work to load");
+        app.wake_profile_load_waiters(&work);
+        assert!(!ran_now(), "a load that is still out keeps it waiting");
+        app.bridge.lock().profile_waits.remove(&work);
+        app.wake_profile_load_waiters(&work);
+        assert!(ran_now(), "the launch goes ahead once the load settles");
     }
 
     #[test]

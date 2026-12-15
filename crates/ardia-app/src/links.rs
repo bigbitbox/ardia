@@ -85,6 +85,8 @@ pub type SettledLink = Box<dyn FnOnce(&crate::AppCoordinator, &BatchOpened) + Se
 #[derive(Default)]
 pub struct BatchSlots {
     next: usize,
+    len: usize,
+    held: bool,
     ready: std::collections::BTreeMap<usize, Option<SettledLink>>,
     opened: BatchOpened,
 }
@@ -119,22 +121,50 @@ impl LinkBatches {
         &mut self,
         batch: Batch,
         link: Option<SettledLink>,
-    ) -> (Vec<SettledLink>, BatchOpened) {
+    ) -> (Option<SettledLink>, BatchOpened) {
         if batch.len <= 1 {
-            return (link.into_iter().collect(), BatchOpened::default());
+            return (link, BatchOpened::default());
         }
         let slots = self.waiting.entry(batch.id).or_default();
-        let opened = slots.opened.clone();
+        slots.len = batch.len;
         slots.ready.insert(batch.index, link);
-        let mut due = Vec::new();
-        while let Some(link) = slots.ready.remove(&slots.next) {
-            due.extend(link);
+        (None, slots.opened.clone())
+    }
+
+    pub fn next_due(&mut self, batch: Batch) -> Option<SettledLink> {
+        let slots = self.slots(batch)?;
+        let mut due = None;
+        while !slots.held && due.is_none() {
+            let Some(link) = slots.ready.remove(&slots.next) else {
+                break;
+            };
             slots.next += 1;
+            due = link;
         }
-        if slots.next >= batch.len {
+        if due.is_none() && !slots.held && slots.next >= slots.len {
             self.waiting.remove(&batch.id);
         }
-        (due, opened)
+        due
+    }
+
+    pub fn hold(&mut self, batch: Batch) {
+        self.arrived();
+        if let Some(slots) = self.slots(batch) {
+            slots.held = true;
+        }
+    }
+
+    pub fn resume(&mut self, batch: Batch) -> Option<BatchOpened> {
+        let slots = self.slots(batch)?;
+        slots.held = false;
+        Some(slots.opened.clone())
+    }
+
+    fn slots(&mut self, batch: Batch) -> Option<&mut BatchSlots> {
+        if batch.len <= 1 {
+            return None;
+        }
+        self.waiting.get_mut(&batch.id)
     }
 }
 
@@ -963,6 +993,64 @@ mod tests {
                 "{other}"
             );
         }
+    }
+
+    #[test]
+    fn a_held_batch_opens_no_later_link_until_its_app_launch_settles() {
+        let mut batches = LinkBatches::default();
+        let at = |index| Batch {
+            index,
+            len: 3,
+            id: 7,
+        };
+        let link = || -> Option<SettledLink> {
+            Some(Box::new(|_: &crate::AppCoordinator, _: &BatchOpened| {}))
+        };
+        batches.arrived();
+        batches.arrived();
+        batches.settle(at(1), link());
+        assert!(
+            batches.next_due(at(1)).is_none(),
+            "the first link isn't decided yet"
+        );
+        batches.settle(at(0), link());
+        assert!(batches.next_due(at(0)).is_some(), "the first link opens");
+        batches.hold(at(0));
+        assert!(
+            batches.next_due(at(0)).is_none(),
+            "the second link waits while the first one's app launch is out"
+        );
+        batches.decided();
+        batches.decided();
+        assert!(batches.undecided(), "a quit waits for the held launch");
+        assert!(batches.resume(at(0)).is_some());
+        batches.decided();
+        assert!(!batches.undecided());
+        assert!(
+            batches.next_due(at(0)).is_some(),
+            "the second link opens after it"
+        );
+        batches.settle(at(2), None);
+        assert!(batches.next_due(at(2)).is_none());
+        assert!(batches.waiting.is_empty(), "a finished batch is forgotten");
+    }
+
+    #[test]
+    fn a_held_link_from_another_app_never_holds_a_queued_batch() {
+        let mut batches = LinkBatches::default();
+        let queued = Batch {
+            index: 0,
+            len: 2,
+            id: 1,
+        };
+        let link: SettledLink = Box::new(|_: &crate::AppCoordinator, _: &BatchOpened| {});
+        batches.settle(Batch { index: 1, ..queued }, Some(link));
+        batches.hold(Batch::SINGLE);
+        batches.settle(queued, None);
+        assert!(
+            batches.next_due(queued).is_some(),
+            "a single link's launch doesn't stall an unrelated batch"
+        );
     }
 
     #[test]

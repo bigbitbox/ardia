@@ -27,9 +27,33 @@ impl AppCoordinator {
     }
 
     fn settle_link(&self, batch: Batch, link: Option<crate::links::SettledLink>) {
-        let (due, opened) = self.link_batches.lock().settle(batch, link);
-        for link in due {
+        let (single, opened) = self.link_batches.lock().settle(batch, link);
+        if let Some(link) = single {
             link(self, &opened);
+        }
+        self.open_due_links(batch, &opened);
+        if self.link_batches.lock().decided() {
+            self.effect(ShellEffect::WindowsRanOut);
+        }
+    }
+
+    fn open_due_links(&self, batch: Batch, opened: &crate::links::BatchOpened) {
+        loop {
+            let Some(link) = self.link_batches.lock().next_due(batch) else {
+                return;
+            };
+            link(self, opened);
+        }
+    }
+
+    pub(crate) fn hold_link_batch(&self, batch: Batch) {
+        self.link_batches.lock().hold(batch);
+    }
+
+    pub(crate) fn release_link_batch(&self, batch: Batch, open_due: bool) {
+        let opened = self.link_batches.lock().resume(batch);
+        if let Some(opened) = opened.filter(|_| open_due) {
+            self.open_due_links(batch, &opened);
         }
         if self.link_batches.lock().decided() {
             self.effect(ShellEffect::WindowsRanOut);
@@ -217,7 +241,7 @@ impl AppCoordinator {
             batch,
             Some(Box::new(
                 move |me: &AppCoordinator, opened: &crate::links::BatchOpened| {
-                    me.open_planned_link(url, plan, batch.index, return_to, opened, false)
+                    me.open_planned_link(url, plan, batch, return_to, opened, false)
                 },
             )),
         );
@@ -227,7 +251,7 @@ impl AppCoordinator {
         &self,
         url: String,
         plan: LinkPlan,
-        batch_index: usize,
+        batch: Batch,
         return_to: Option<crate::little_handoff::LinkReturn>,
         opened: &crate::links::BatchOpened,
         skip_capture: bool,
@@ -244,9 +268,7 @@ impl AppCoordinator {
             return;
         };
         let opened = opened.clone();
-        if !skip_capture
-            && self.capture_external_link(&url, &plan, batch_index, &return_to, &opened)
-        {
+        if !skip_capture && self.capture_external_link(&url, &plan, batch, &return_to, &opened) {
             return;
         }
         let state = self.store.snapshot();
@@ -258,7 +280,7 @@ impl AppCoordinator {
             } => {
                 let index = group
                     .is_none()
-                    .then(|| crate::links::app_link_index(&state, &window, &profile, batch_index))
+                    .then(|| crate::links::app_link_index(&state, &window, &profile, batch.index))
                     .flatten();
                 let after = (group.is_none() && index.is_none())
                     .then(|| opened.last(&window, &profile))

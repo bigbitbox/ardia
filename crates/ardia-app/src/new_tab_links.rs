@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use ardia_engine::EngineTabId;
+use ardia_engine::{EngineTabId, TabInfo};
 use ardia_state::actions::Action;
 use ardia_state::actions::PageUpdate;
 use ardia_state::settings::{NewTabLinksOpenIn, PeekModifier};
@@ -11,6 +11,7 @@ use ardia_telemetry::Consent;
 use ardia_ui::{HostCommand, UiHost};
 
 use crate::coordinator::AppCoordinator;
+use crate::events_pump::{LinkSpace, PendingLink};
 use crate::peek_links::{KEY_SHIFT, MouseUp};
 
 pub const CLICK_LIFETIME: Duration = Duration::from_secs(2);
@@ -32,6 +33,25 @@ impl AppCoordinator {
     pub(crate) fn forget_stray_rewrite(&self, tab: EngineTabId) {
         self.with_stray_rewrites(|rewrites| rewrites.remove(&tab));
     }
+}
+
+struct PageLink<'a> {
+    window: &'a WindowId,
+    opener: Option<&'a TabId>,
+    disposition: &'a str,
+    url: &'a str,
+    rewrite: Option<&'a str>,
+}
+
+#[derive(Clone)]
+pub(crate) struct ClickedLink {
+    pub(crate) window: WindowId,
+    pub(crate) opener: Option<TabId>,
+    pub(crate) opener_is_current: bool,
+    pub(crate) disposition: String,
+    pub(crate) page_route: Option<LinkRoute>,
+    pub(crate) original: String,
+    pub(crate) rewrite: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,17 +156,62 @@ impl AppCoordinator {
         url: &str,
         rewrite: Option<&str>,
     ) -> bool {
-        let state = self.store().snapshot();
+        let route = self.page_link_route(engine_tab, window, opener, disposition, url);
+        let link = PageLink {
+            window,
+            opener,
+            disposition,
+            url,
+            rewrite,
+        };
+        self.open_page_link_route(engine_tab, route, link)
+    }
+
+    pub(crate) fn page_link_route(
+        &self,
+        engine_tab: EngineTabId,
+        window: &WindowId,
+        opener: Option<&TabId>,
+        disposition: &str,
+        url: &str,
+    ) -> LinkRoute {
         let keys = click_keys(
             &crate::peek_links::last_mouse_up(),
             self.clock_now(),
             crate::peek_links::peek_test_hooks(),
         )
         .filter(|_| self.opened_by_click(engine_tab, disposition));
+        if opener.is_none() {
+            return LinkRoute::Tab;
+        }
+        route(
+            &self.store().snapshot(),
+            window,
+            opener,
+            url,
+            disposition,
+            keys,
+        )
+    }
+
+    fn open_page_link_route(
+        &self,
+        engine_tab: EngineTabId,
+        route: LinkRoute,
+        link: PageLink<'_>,
+    ) -> bool {
+        let PageLink {
+            window,
+            opener,
+            disposition,
+            url,
+            rewrite,
+        } = link;
+        let state = self.store().snapshot();
         let Some(opener) = opener else {
             return false;
         };
-        match route(&state, window, Some(opener), url, disposition, keys) {
+        match route {
             LinkRoute::Tab => false,
             LinkRoute::Peek => {
                 let opened = self.store().dispatch(Action::OpenPeek {
@@ -248,6 +313,103 @@ impl AppCoordinator {
 }
 
 impl AppCoordinator {
+    pub(crate) fn link_tab_gone(&self, tab: EngineTabId, window: &WindowId) -> bool {
+        self.store().snapshot().window(window.as_str()).is_none()
+            || self.state_tab(tab).is_some()
+            || self.bridge.lock().closing_tabs.contains(&tab)
+            || self
+                .engine()
+                .is_none_or(|engine| engine.tab_info(tab).is_err())
+    }
+
+    pub(crate) fn place_link_tab_late(
+        &self,
+        tab: EngineTabId,
+        pending: PendingLink,
+        info: TabInfo,
+        link: ClickedLink,
+    ) {
+        if self.link_tab_gone(tab, &link.window) {
+            return;
+        }
+        let state = self.store().snapshot();
+        if let Some(profile) = &pending.profile
+            && !state.profiles.contains_key(profile)
+        {
+            self.bridge.lock().closing_tabs.insert(tab);
+            if let Some(engine) = self.engine() {
+                let _ = engine.close_now(tab);
+            }
+            return;
+        }
+        self.place_link_tab(tab, pending, info, link);
+    }
+
+    pub(crate) fn place_link_tab(
+        &self,
+        tab: EngineTabId,
+        pending: PendingLink,
+        info: TabInfo,
+        link: ClickedLink,
+    ) {
+        let page_link = PageLink {
+            window: &link.window,
+            opener: link.opener.as_ref(),
+            disposition: &link.disposition,
+            url: &link.original,
+            rewrite: link.rewrite.as_deref(),
+        };
+        if let Some(route) = link.page_route
+            && self.open_page_link_route(tab, route, page_link)
+        {
+            if let Some(target) = &link.rewrite
+                && let Some(routed) = self.state_tab(tab)
+                && let Some(engine) = self.engine()
+            {
+                crate::control_events::skip_commit_of(&routed, &link.original);
+                let target = ardia_state::omnibox::url::to_engine_url(target);
+                let _ = engine.load_url(tab, &target, false);
+            }
+            return;
+        }
+        if !link.opener_is_current && pending.profile.is_some() {
+            ardia_telemetry::counts::count("page_tabs_kept_in_their_space");
+        }
+        let space = LinkSpace {
+            profile: pending.profile,
+            container: pending.container,
+        };
+        let ClickedLink {
+            window,
+            opener,
+            disposition,
+            original,
+            rewrite,
+            ..
+        } = link;
+        let Some(created) = self.list_engine_tab(
+            &window,
+            space,
+            opener,
+            &disposition,
+            Some(original.clone()),
+            true,
+        ) else {
+            log::warn!("{tab} couldn't be listed in {window}");
+            return;
+        };
+        if let Some(target) = &rewrite
+            && let Some(engine) = self.engine()
+        {
+            let target = ardia_state::omnibox::url::to_engine_url(target);
+            let _ = engine.load_url(tab, &target, false);
+        }
+        if rewrite.is_some() {
+            crate::control_events::skip_commit_of(&created, &original);
+        }
+        self.bind_listed_tab(&created, tab, &window, info);
+    }
+
     pub(crate) fn apply_stray_rewrite(&self, stray: EngineTabId, bound: Option<&TabId>) {
         let Some(rewrite) = self.with_stray_rewrites(|rewrites| rewrites.remove(&stray)) else {
             return;
